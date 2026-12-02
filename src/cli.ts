@@ -13,7 +13,6 @@ const DEFAULT_PORTS: Record<string, number> = {
   disco: 8785,
   vea: 8786,
   dia: 8787,
-  toledo: 8788,
 };
 
 function usage(): string {

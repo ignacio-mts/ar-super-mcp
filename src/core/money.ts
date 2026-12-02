@@ -108,14 +108,42 @@ function toBase(quantity: number, unitRaw: string): { amount: number; unit: Base
   return null;
 }
 
+function parseNumber(raw: string): number {
+  return Number(raw.replace(",", "."));
+}
+
+/** Metros del rollo, y si el nombre dice cuántos rollos, el total. */
+function parseLength(source: string): { amount: number; unit: BaseUnit } | null {
+  const meter = source.match(/(\d+(?:[.,]\d+)?)\s*(metros|mts|metro|mt|m)\b/i);
+  if (!meter || meter.index == null) return null;
+  const each = parseNumber(meter[1]);
+  if (!(each > 0)) return null;
+  const before = source.slice(0, meter.index);
+  const lead = before.match(/(\d+)\s*[x×]\s*$/) || before.match(/[x×]\s*(\d+)\s*$/);
+  const rolls = source.match(/(\d+)\s*(?:unidades|unidad|uni|uds|rollos|rollo)\b/);
+  const count = lead ? Number(lead[1]) : rolls ? Number(rolls[1]) : 1;
+  if (!(count > 0)) return null;
+  return { amount: each * count, unit: "m" };
+}
+
+function parseCount(source: string): { amount: number; unit: BaseUnit } | null {
+  const rolls = source.match(/(\d+)\s*(?:rollos|rollo|unidades|unidad|uni|uds)\b/);
+  if (!rolls) return null;
+  const count = Number(rolls[1]);
+  if (!(count > 0)) return null;
+  return { amount: count, unit: "un" };
+}
+
 export function parsePackSize(text: string): { amount: number; unit: BaseUnit } | null {
   const source = text.toLowerCase().replace(/\s+/g, " ");
+  const length = parseLength(source);
+  if (length) return length;
   const multiA = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\b`, "i"),
   );
   if (multiA) {
-    const count = Number(multiA[1].replace(",", "."));
-    const each = Number(multiA[2].replace(",", "."));
+    const count = parseNumber(multiA[1]);
+    const each = parseNumber(multiA[2]);
     const base = toBase(each, multiA[3]);
     if (base && count > 0) return { amount: base.amount * count, unit: base.unit };
   }
@@ -123,16 +151,19 @@ export function parsePackSize(text: string): { amount: number; unit: BaseUnit } 
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[x×]\s*(\d+(?:[.,]\d+)?)`, "i"),
   );
   if (multiB) {
-    const each = Number(multiB[1].replace(",", "."));
-    const count = Number(multiB[3].replace(",", "."));
+    const each = parseNumber(multiB[1]);
+    const count = parseNumber(multiB[3]);
     const base = toBase(each, multiB[2]);
     if (base && count > 0) return { amount: base.amount * count, unit: base.unit };
   }
   const matches = [...source.matchAll(SINGLE)];
-  if (matches.length === 0) return null;
-  const last = matches[matches.length - 1];
-  const quantity = Number(last[1].replace(",", "."));
-  return toBase(quantity, last[2]);
+  if (matches.length > 0) {
+    const last = matches[matches.length - 1];
+    const quantity = parseNumber(last[1]);
+    const base = toBase(quantity, last[2]);
+    if (base) return base;
+  }
+  return parseCount(source);
 }
 
 export function unitPriceFromPack(text: string, price: number): UnitPrice | undefined {

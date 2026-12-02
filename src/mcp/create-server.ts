@@ -157,7 +157,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
     "search_products",
     {
       title: "Buscar productos",
-      description: `Busca productos en ${store.name} con precio, promo, EAN y precio por kg/l cuando se puede calcular.`,
+      description: `Busca productos en ${store.name} con precio, promo, EAN y precio por kg, litro, metro o unidad cuando se puede calcular.`,
       inputSchema: searchShape,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -421,7 +421,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     { name: "ar-super-compare", version: VERSION },
     {
       instructions:
-        "Compara precios entre supermercados de Buenos Aires. Empareja por EAN y, si se puede, por precio por kg o litro. No arma pedidos.",
+        "Compara precios entre supermercados de Buenos Aires. Empareja por EAN, completa por código de barras y, si se puede, compara por kg, litro, metro o unidad. No arma pedidos.",
     },
   );
 
@@ -430,7 +430,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     {
       title: "Comparar cadenas",
       description:
-        "Busca el mismo texto en todas las cadenas y agrupa por EAN. Devuelve precio de lista, precio de góndola, promos y precio por kg/l.",
+        "Busca el mismo texto en todas las cadenas, agrupa por EAN y completa las cadenas donde ese EAN no entró en el top. Devuelve precio de lista, precio de góndola, promos, precio efectivo y precio por kg, litro, metro o unidad.",
       inputSchema: {
         query: z.string().min(1),
         limit_per_store: z.number().int().min(1).max(10).optional(),

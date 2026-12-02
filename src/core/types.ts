@@ -1,6 +1,6 @@
 export type SortOrder = "relevance" | "price_asc" | "price_desc";
 
-export type PromoKind = "price" | "quantity" | "payment" | "other";
+export type PromoKind = "price" | "quantity" | "payment" | "other" | "precio_rebajado";
 
 export interface Promo {
   label: string;
@@ -10,9 +10,16 @@ export interface Promo {
   percentOff?: number;
   promoPrice?: number;
   regularPrice?: number;
+  /**
+   * false cuando es un banner (Hasta N% off, Cyber Monday) o un medio de pago
+   * que no cambia el precio de góndola. Esas promos no entran en el precio efectivo.
+   */
+  affectsPrice?: boolean;
+  /** Precio unitario si se aplica solo esta promo, sin acumular otras. */
+  effectiveUnitPrice?: number;
 }
 
-export type BaseUnit = "kg" | "l" | "un";
+export type BaseUnit = "kg" | "l" | "un" | "m";
 
 export interface UnitPrice {
   amount: number;
@@ -36,6 +43,11 @@ export interface Product {
   available: boolean;
   stock?: number;
   stockReliable: boolean;
+  /** false cuando el precio indexado no es un precio de góndola vigente. */
+  priceReliable?: boolean;
+  /** Mejor precio unitario aplicando como mucho una promo que afecta el precio. */
+  bestEffectivePrice?: number;
+  alerts?: string[];
   sellerId?: string;
   sellerName?: string;
   unit?: UnitPrice;

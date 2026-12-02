@@ -13,11 +13,11 @@ Servidores MCP para armar la compra y comparar precios en supermercados con vent
 | `disco` | Disco | VTEX |
 | `vea` | Vea | VTEX |
 | `dia` | Día | VTEX en `diaonline.supermercadosdia.com.ar` |
-| `toledo` | Toledo | VTEX. Fuerte en Mar del Plata y provincia |
-| `compare` | Todas | Busca en paralelo y agrupa por EAN |
+| `compare` | Todas | Busca en paralelo, agrupa por EAN y completa por código de barras |
 
 Quedaron afuera:
 
+- **Toledo.** Tiene tienda VTEX, pero la cobertura fuerte es Mar del Plata y provincia, no CABA/AMBA. No hay servidor ni puerto.
 - **La Anónima.** No tiene catálogo VTEX ni otra API pública de búsqueda. El sitio es HTML propio y la red es sobre todo patagónica.
 - **Cooperativa Obrera.** Cobertura del sur bonaerense, no de CABA/AMBA.
 - **Mercado Libre.** `api.mercadolibre.com` respondió 403 y el carrito pide OAuth.
@@ -73,7 +73,6 @@ node /home/box/ar-super-mcp/dist/cli.js jumbo
 node /home/box/ar-super-mcp/dist/cli.js disco
 node /home/box/ar-super-mcp/dist/cli.js vea
 node /home/box/ar-super-mcp/dist/cli.js dia
-node /home/box/ar-super-mcp/dist/cli.js toledo
 node /home/box/ar-super-mcp/dist/cli.js compare
 ```
 
@@ -119,7 +118,6 @@ Streamable HTTP, sin sesión (el carrito vive en disco). Cada cadena escucha en 
 | disco | `http://127.0.0.1:8785/mcp` |
 | vea | `http://127.0.0.1:8786/mcp` |
 | dia | `http://127.0.0.1:8787/mcp` |
-| toledo | `http://127.0.0.1:8788/mcp` |
 
 ```bash
 node dist/cli.js carrefour --http --port 8783
@@ -143,17 +141,22 @@ El comparador tiene `compare_products` y `list_chains`.
 
 ## Carrito y confirmación
 
-- **VTEX** (ChangoMás, Carrefour, Jumbo, Disco, Vea, Día, Toledo): se crea un `orderForm` anónimo y se cargan los SKU. El link es `https://<tienda>/checkout/?orderFormId=...#/cart`. Para pagar, la persona inicia sesión en el sitio. No hace falta variable de login.
+- **VTEX** (ChangoMás, Carrefour, Jumbo, Disco, Vea, Día): se crea un `orderForm` anónimo y se cargan los SKU. El link es `https://<tienda>/checkout/?orderFormId=...#/cart`. Para pagar, la persona inicia sesión en el sitio. No hace falta variable de login.
 - **Coto**: el carrito del sitio (`addOrRemoveItemToOrder`) exige estar logueado. Acá el carrito es local y `checkout_confirm` devuelve un link por producto (`https://www.coto.com.ar/productos/_/R-...`). Tampoco hay variables de usuario.
 
 El token dura 30 minutos, es de un solo uso y se invalida si cambia el carrito.
 
 ## Precio por unidad y promos
 
-- Se calcula precio por kg o litro cuando el nombre, el gramaje (ChangoMás) o el formato (Coto) dicen el contenido.
-- En Jumbo, Disco y Vea el `ListPrice` del catálogo a veces viene ×100. Si es al menos 50 veces el precio de venta, se divide por 100.
-- Un 2x1 o un "Tarjeta Carrefour 15%" se informa como promo. No se resta del precio de góndola, porque depende de llevar 2 unidades o de pagar con esa tarjeta.
-- La comparación entre cadenas junta por EAN. Sin código de barras el producto queda suelto.
+- Se calcula precio por kg, litro, metro o unidad. Si el catálogo no trae la unidad, se lee del nombre: g, kg, ml, l, cc, metros (`mts`, `mt`, `m`) y rollos o unidades. `x18 30 mts` son 540 m; `30 mts 4 uni` son 120 m.
+- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El `Price` del seller puede estar viejo. El `ListPrice` a veces viene ×100: si es al menos 50 veces el de venta, se divide por 100.
+- En Coto el stock es `store_availability`. Estar en la lista de precios de una sucursal no alcanza: si la sucursal no está ahí, el producto queda sin stock y no gana el compare. Si además no hay precio sin impuestos, el precio indexado se marca como no confiable.
+- Un "Llevando 2 · 10%Dto" se calcula con la regla de la etiqueta (10% sobre el precio regular). Si el `discountPrice` de Constructor no coincide, no se usa.
+- Si el precio de lista es mayor que el de venta y ninguna promo lo explica, se agrega una promo `precio_rebajado` con el porcentaje.
+- Dos promos de cantidad en el mismo SKU (2x1 y 2da al 70%) no se suman. `bestEffectivePrice` es la mejor de las dos, por separado. "2da al 70%" significa que la segunda unidad sale al 70% del precio.
+- Banners como "Hasta 80% off" o Cyber Monday quedan con `affectsPrice: false` y no entran en el cálculo. El descuento de tarjeta tampoco baja el precio de góndola.
+- La comparación junta por EAN. Si el EAN está en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual (sin stock si no se puede comprar).
+- Un precio menor al 50% de la mediana del grupo se marca outlier y no gana la comparación.
 
 ## Límites por cadena
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { groupOffers } from "../stores/compare.js";
+import { compareSearch, groupOffers } from "../stores/compare.js";
 import { mapCotoHit } from "../stores/coto.js";
 import { mapVtexProduct } from "../stores/vtex.js";
-import type { SearchResult } from "../core/types.js";
+import type { Product, SearchResult, StoreAdapter } from "../core/types.js";
 
 describe("mapeo de catálogo", () => {
   it("mapea un producto VTEX con lista inflada y teaser", () => {
@@ -137,5 +137,274 @@ describe("mapeo de catálogo", () => {
     assert.equal(groups[0]?.cheapest?.store, "carrefour");
     assert.equal(groups[0]?.comparableUnit, "l");
     assert.equal(groups[0]?.offers[0]?.store, "carrefour");
+  });
+
+  it("Coto sin store_availability no queda disponible ni confiable", () => {
+    const product = mapCotoHit(
+      {
+        value: "Leche Entera Clasica LA SERENISIMA Larga Vida 1l",
+        data: {
+          id: "prod00509752",
+          sku_id: "sku00509752",
+          product_main_ean: "7790742357007",
+          product_list_price: 282.98,
+          store_availability: [],
+          price: [{ store: "200", listPrice: 282.98, formatPrice: 282.98, priceWithoutTax: null }],
+        },
+      },
+      "200",
+    );
+    assert.equal(product?.available, false);
+    assert.equal(product?.stock, 0);
+    assert.equal(product?.stockReliable, true);
+    assert.equal(product?.priceReliable, false);
+    assert.equal(product?.price, 282.98);
+    assert.deepEqual(product?.availableStoreIds, []);
+  });
+
+  it("prefiere el priceRange de Jumbo cuando el Price del seller está viejo", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "315290",
+        productName: "Yerba Mate 4flex Mañanita 1 Kg",
+        brand: "Mañanita",
+        link: "/yerba-mate-4flex-mananita-1-kg/p",
+        priceRange: {
+          sellingPrice: { highPrice: 6100, lowPrice: 6100 },
+          listPrice: { highPrice: 504132, lowPrice: 504132 },
+        },
+        items: [
+          {
+            itemId: "314524",
+            ean: "7790387015317",
+            measurementUnit: "un",
+            unitMultiplier: 1,
+            sellers: [
+              {
+                sellerId: "1",
+                sellerName: "Jumbo Argentina IO",
+                commertialOffer: {
+                  Price: 2899,
+                  ListPrice: 239587,
+                  AvailableQuantity: 99999,
+                  IsAvailable: true,
+                  Teasers: [],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "jumbo",
+    );
+    assert.equal(product?.price, 6100);
+    assert.equal(product?.listPrice, 6100);
+    assert.equal(product?.ean, "7790387015317");
+    assert.equal(product?.unit?.amount, 1);
+    assert.equal(product?.unit?.unit, "kg");
+    assert.equal(product?.skuId, "314524");
+  });
+
+  it("arma una promo precio_rebajado cuando la lista es mayor que la venta", () => {
+    const dia = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Leche Protein La Serenisima 1 Lt.",
+        link: "https://diaonline.supermercadosdia.com.ar/leche/p",
+        items: [
+          {
+            itemId: "2",
+            ean: "7790742358608",
+            sellers: [
+              { sellerId: "1", commertialOffer: { Price: 2430, ListPrice: 3245, AvailableQuantity: 20, IsAvailable: true, Teasers: [] } },
+            ],
+          },
+        ],
+      },
+      "dia",
+    );
+    assert.equal(dia?.price, 2430);
+    assert.equal(dia?.listPrice, 3245);
+    assert.equal(dia?.promos[0]?.kind, "precio_rebajado");
+    assert.equal(dia?.promos[0]?.percentOff, 25.12);
+    assert.equal(dia?.bestEffectivePrice, 2430);
+
+    const chango = mapVtexProduct(
+      {
+        productId: "9",
+        productName: "Yerba Mate Canarias Serena 1 Kg",
+        link: "https://www.masonline.com.ar/canarias/p",
+        items: [
+          {
+            itemId: "8",
+            ean: "7730304281601",
+            sellers: [
+              {
+                sellerId: "1",
+                commertialOffer: { Price: 12235.3, ListPrice: 17479, AvailableQuantity: 4, IsAvailable: true, Teasers: [] },
+              },
+            ],
+          },
+        ],
+      },
+      "changomas",
+    );
+    assert.equal(chango?.promos[0]?.kind, "precio_rebajado");
+    assert.equal(chango?.promos[0]?.percentOff, 30);
+    assert.equal(chango?.promos[0]?.promoPrice, 12235.3);
+    assert.equal(chango?.promos[0]?.regularPrice, 17479);
+  });
+
+  it("parsea metros del papel higiénico cuando el catálogo no trae unidad", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Papel higiénico hoja simple Higienol Fresh x18 30 mts",
+        link: "https://www.carrefour.com.ar/higienol/p",
+        items: [
+          {
+            itemId: "2",
+            ean: "7790250016281",
+            measurementUnit: "un",
+            unitMultiplier: 1,
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 10300, ListPrice: 10300, AvailableQuantity: 10, IsAvailable: true } }],
+          },
+        ],
+      },
+      "carrefour",
+    );
+    assert.equal(product?.unit?.unit, "m");
+    assert.equal(product?.unit?.amount, 540);
+    assert.equal(product?.unit?.pricePerUnit, 19.07);
+  });
+
+  it("marca outlier y no lo elige como más barato", () => {
+    const offer = (store: string, price: number): SearchResult => ({
+      store,
+      storeName: store,
+      query: "yerba",
+      products: [
+        {
+          store,
+          id: "1",
+          skuId: "1",
+          name: "Yerba Mañanita 1 kg",
+          ean: "7790387015317",
+          url: "https://example.test/p",
+          price,
+          listPrice: price,
+          currency: "ARS",
+          available: true,
+          stockReliable: false,
+          priceReliable: true,
+          promos: [],
+          unit: { amount: 1, unit: "kg", pricePerUnit: price, label: "" },
+        },
+      ],
+    });
+    const groups = groupOffers([offer("jumbo", 2000), offer("disco", 5000), offer("vea", 5200), offer("dia", 5400)]);
+    const jumbo = groups[0]?.offers.find((row) => row.store === "jumbo");
+    assert.equal(jumbo?.outlier, true);
+    assert.match(jumbo?.alert || "", /50%/);
+    assert.equal(groups[0]?.cheapest?.store, "disco");
+    assert.ok((groups[0]?.alerts.length ?? 0) > 0);
+  });
+
+  it("un EAN sin stock no gana el compare", () => {
+    const coto = mapCotoHit(
+      {
+        value: "Leche Entera Clasica LA SERENISIMA Larga Vida 1l",
+        data: {
+          id: "prod00509752",
+          product_main_ean: "7790742357007",
+          product_list_price: 282.98,
+          store_availability: [],
+          price: [{ store: "200", listPrice: 282.98, priceWithoutTax: null }],
+        },
+      },
+      "200",
+    );
+    assert.ok(coto);
+    const jumbo: Product = {
+      store: "jumbo",
+      id: "1",
+      skuId: "1",
+      name: "Leche 1 l",
+      ean: "7790742357007",
+      url: "https://example.test/j",
+      price: 3031,
+      listPrice: 3031,
+      currency: "ARS",
+      available: true,
+      stockReliable: false,
+      priceReliable: true,
+      promos: [],
+    };
+    const groups = groupOffers([
+      { store: "coto", storeName: "Coto", query: "leche", products: [coto] },
+      { store: "jumbo", storeName: "Jumbo", query: "leche", products: [jumbo] },
+    ]);
+    assert.equal(groups[0]?.cheapest?.store, "jumbo");
+    assert.equal(groups[0]?.offers.find((row) => row.store === "coto")?.alert, "Sin stock");
+  });
+
+  it("completa por EAN a la cadena que no lo tenía en el top", async () => {
+    const playadito = (store: string, available: boolean): Product => ({
+      store,
+      id: "p",
+      skuId: "p",
+      name: "Yerba Mate Suave PLAYADITO 500 Gr",
+      ean: "7790387012309",
+      url: `https://example.test/${store}`,
+      price: 2800,
+      listPrice: 2800,
+      currency: "ARS",
+      available,
+      stockReliable: true,
+      stock: available ? 4 : 0,
+      promos: [],
+      unit: { amount: 0.5, unit: "kg", pricePerUnit: 5600, label: "" },
+    });
+    const other: Product = {
+      store: "carrefour",
+      id: "otro",
+      skuId: "otro",
+      name: "Otra yerba 500 gr",
+      ean: "7790000000999",
+      url: "https://example.test/otra",
+      price: 3000,
+      listPrice: 3000,
+      currency: "ARS",
+      available: true,
+      stockReliable: true,
+      promos: [],
+    };
+    const adapter = (id: string, products: Product[], byEan: Product | null): StoreAdapter => ({
+      id,
+      name: id,
+      homepage: "https://example.test",
+      loginRequiredToBuildCart: false,
+      loginRequiredToPay: true,
+      limitations: "",
+      search: async () => ({ store: id, storeName: id, query: "playadito", products }),
+      getProduct: async (ean) => (ean === "7790387012309" ? byEan : null),
+      listLocations: async () => [],
+    });
+    const report = await compareSearch(
+      [
+        adapter("jumbo", [playadito("jumbo", true)], playadito("jumbo", true)),
+        adapter("carrefour", [other], { ...playadito("carrefour", false), alerts: ["Sin stock"] }),
+      ],
+      "playadito",
+      { limit: 1 },
+    );
+    const group = report.sameProduct.find((row) => row.ean === "7790387012309");
+    assert.ok(group);
+    assert.equal(group?.offers.length, 2);
+    const carrefour = group?.offers.find((row) => row.store === "carrefour");
+    assert.equal(carrefour?.product.available, false);
+    assert.match(carrefour?.product.alerts?.join(" ") || "", /Sin stock/);
+    assert.match(carrefour?.product.alerts?.join(" ") || "", /EAN/);
+    assert.equal(group?.cheapest?.store, "jumbo");
   });
 });

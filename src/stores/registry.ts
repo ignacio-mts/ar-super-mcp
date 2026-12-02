@@ -3,7 +3,7 @@ import type { StoreAdapter } from "../core/types.js";
 import { createVtexStore } from "./vtex.js";
 
 const VTEX_NOTE =
-  "Catálogo público de VTEX (catalog_system) y carrito anónimo (orderForm). El precio de góndola de Jumbo, Disco y Vea a veces trae el precio de lista multiplicado por 100: se normaliza. El stock del seller principal puede ser un tope (99999) y no el stock de una sucursal. Pagar exige login en el sitio; este servidor no lo hace.";
+  "Catálogo público de VTEX. La búsqueda usa intelligent-search: si trae priceRange, ese es el precio de góndola (el Price del seller a veces queda viejo). El ListPrice de Jumbo, Disco y Vea a veces viene ×100 y se normaliza. El stock del seller principal puede ser un tope (99999) y no el de una sucursal. Pagar exige login en el sitio; este servidor no lo hace.";
 
 export function allStores(): StoreAdapter[] {
   return [
@@ -50,14 +50,6 @@ export function allStores(): StoreAdapter[] {
         "El sitio público es diaonline.supermercadosdia.com.ar (diaonline.com.ar redirige y a veces rompe el path). " +
         VTEX_NOTE,
     }),
-    createVtexStore({
-      id: "toledo",
-      name: "Toledo",
-      baseUrl: "https://www.toledodigital.com.ar",
-      limitations:
-        "Supermercados Toledo tiene venta online en VTEX. La cobertura fuerte es Mar del Plata y provincia, no solo CABA. " +
-        VTEX_NOTE,
-    }),
   ];
 }
 
@@ -70,6 +62,11 @@ export function getStore(id: string): StoreAdapter {
 }
 
 export const SKIPPED_CHAINS: Array<{ name: string; reason: string }> = [
+  {
+    name: "Toledo",
+    reason:
+      "Tiene tienda VTEX, pero la cobertura fuerte es Mar del Plata y provincia, no CABA/AMBA. Se sacó del servidor, del comparador y del puerto 8788 para que no ensucie el ranking.",
+  },
   {
     name: "La Anónima",
     reason:

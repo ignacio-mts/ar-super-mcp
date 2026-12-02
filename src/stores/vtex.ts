@@ -8,7 +8,7 @@ import {
   unitPriceFromGramaje,
   unitPriceFromPack,
 } from "../core/money.js";
-import { promosFromVtexProduct } from "../core/promos.js";
+import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "../core/promos.js";
 import type {
   Cart,
   LocationOption,
@@ -75,7 +75,7 @@ export function mapVtexProduct(
     sellers[0];
   if (!seller) return null;
   const offer = (seller.commertialOffer || {}) as Record<string, unknown>;
-  const prices = normalizeShelfPrices(Number(offer.Price), Number(offer.ListPrice));
+  const prices = resolveShelfPrices(raw, offer);
   const stockRaw = Number(offer.AvailableQuantity);
   const stockReliable = Number.isFinite(stockRaw) && stockRaw >= 0 && stockRaw < 9999;
   const available = offer.IsAvailable === false || stockRaw === 0 ? false : prices.price > 0;
@@ -93,7 +93,13 @@ export function mapVtexProduct(
     ) ||
     unitPriceFromPack(name, prices.price) ||
     unitPriceFromMeasurement(item, prices.price);
-  const promos = promosFromVtexProduct(offer, raw.clusterHighlights);
+  const promos = withImplicitPromo(
+    promosFromVtexProduct(offer, raw.clusterHighlights, prices.price),
+    prices.price,
+    prices.listPrice,
+  );
+  const alerts: string[] = [];
+  if (!available) alerts.push("Sin stock");
   return {
     store: storeId,
     id: String(raw.productId || ""),
@@ -109,11 +115,38 @@ export function mapVtexProduct(
     available,
     ...(stockReliable ? { stock: stockRaw } : {}),
     stockReliable,
+    priceReliable: prices.price > 0,
     sellerId: seller.sellerId ? String(seller.sellerId) : undefined,
     sellerName: seller.sellerName ? String(seller.sellerName) : undefined,
     unit,
     promos,
+    bestEffectivePrice: bestEffectivePrice(prices.price, promos),
+    ...(alerts.length ? { alerts } : {}),
   };
+}
+
+function rangeNumber(raw: Record<string, unknown>, key: "sellingPrice" | "listPrice"): number | undefined {
+  const range = raw.priceRange;
+  if (!range || typeof range !== "object") return undefined;
+  const side = (range as Record<string, unknown>)[key];
+  if (!side || typeof side !== "object") return undefined;
+  const value = Number((side as Record<string, unknown>).lowPrice);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * intelligent-search publica el precio de góndola en priceRange.
+ * commertialOffer.Price a veces queda viejo (Jumbo Mañanita: 2899 contra 6100 de góndola).
+ */
+function resolveShelfPrices(
+  raw: Record<string, unknown>,
+  offer: Record<string, unknown>,
+): { price: number; listPrice: number } {
+  const rangeSell = rangeNumber(raw, "sellingPrice");
+  const rangeList = rangeNumber(raw, "listPrice");
+  const price = rangeSell ?? Number(offer.Price);
+  const list = rangeList ?? Number(offer.ListPrice);
+  return normalizeShelfPrices(price, list);
 }
 
 function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {
@@ -170,21 +203,26 @@ export class VtexStore implements StoreAdapter {
     const postalCode = normalizePostal(ctx.postalCode);
     const segment = await this.segment(postalCode);
     const trimmed = id.trim();
+    const exact = (product: Product) => product.id === trimmed || product.skuId === trimmed || product.ean === trimmed;
+    if (/^\d{8,14}$/.test(trimmed) || /^\d+$/.test(trimmed)) {
+      const rows = await this.searchIntelligent(trimmed, 8, "relevance", segment, ctx.sellerId, false);
+      const match = rows?.find(exact);
+      if (match) return match;
+    }
     const filters: string[] = [];
     if (/^\d{8,14}$/.test(trimmed)) filters.push(`alternateIds_Ean:${trimmed}`);
-    if (/^\d+$/.test(trimmed)) {
+    // productId y skuId son Int32. Un EAN de 13 dígitos no entra y VTEX responde 400.
+    if (/^\d{1,10}$/.test(trimmed) && Number(trimmed) > 0 && Number(trimmed) <= 2_147_483_647) {
       filters.push(`productId:${trimmed}`);
       filters.push(`skuId:${trimmed}`);
     }
     for (const filter of filters) {
       const rows = await this.searchFilter(filter, segment, ctx.sellerId);
-      const match = rows.find((product) => product.id === trimmed || product.skuId === trimmed || product.ean === trimmed);
+      const match = rows.find(exact);
       if (match) return match;
     }
-    const fallback = await this.searchPath(trimmed, 8, "relevance", segment, ctx.sellerId);
-    return (
-      fallback.find((product) => product.id === trimmed || product.skuId === trimmed || product.ean === trimmed) || null
-    );
+    const fallback = await this.searchPath(trimmed, 8, "relevance", segment, ctx.sellerId, false);
+    return fallback.find(exact) || null;
   }
 
   async listLocations(ctx: StoreContext): Promise<LocationOption[]> {
@@ -293,11 +331,46 @@ export class VtexStore implements StoreAdapter {
     sort: SortOrder | undefined,
     segment: Segment | null,
     sellerId?: string,
+    hideUnavailable = true,
   ): Promise<Product[]> {
+    const intelligent = await this.searchIntelligent(query, limit, sort, segment, sellerId, hideUnavailable);
+    if (intelligent) return intelligent;
     const to = Math.max(0, limit - 1);
     const order = sortParam(sort);
     const url = `${this.config.baseUrl}/api/catalog_system/pub/products/search/${encodeURIComponent(query)}?_from=0&_to=${to}${order}`;
     return this.readProducts(url, segment, sellerId);
+  }
+
+  private async searchIntelligent(
+    query: string,
+    limit: number,
+    sort: SortOrder | undefined,
+    segment: Segment | null,
+    sellerId: string | undefined,
+    hideUnavailable: boolean,
+  ): Promise<Product[] | null> {
+    const url = new URL(`${this.config.baseUrl}/api/io/_v/api/intelligent-search/product_search`);
+    url.searchParams.set("query", query);
+    url.searchParams.set("page", "1");
+    url.searchParams.set("count", String(limit));
+    url.searchParams.set("hideUnavailableItems", hideUnavailable ? "true" : "false");
+    if (sort === "price_asc") url.searchParams.set("sort", "price:asc");
+    if (sort === "price_desc") url.searchParams.set("sort", "price:desc");
+    try {
+      const data = await httpClient().json<unknown>(url.toString(), { headers: segmentHeaders(segment) });
+      if (!data || typeof data !== "object" || !Array.isArray((data as { products?: unknown }).products)) return null;
+      return ((data as { products: Record<string, unknown>[] }).products)
+        .map((row) => this.withAbsoluteUrl(mapVtexProduct(row, this.id, sellerId)))
+        .filter((product): product is Product => product != null);
+    } catch {
+      return null;
+    }
+  }
+
+  private withAbsoluteUrl(product: Product | null): Product | null {
+    if (!product) return null;
+    if (product.url.startsWith("/")) product.url = `${this.config.baseUrl}${product.url}`;
+    return product;
   }
 
   private async searchFilter(filter: string, segment: Segment | null, sellerId?: string): Promise<Product[]> {
@@ -310,7 +383,7 @@ export class VtexStore implements StoreAdapter {
     const data = await httpClient().json<unknown>(url, { headers });
     if (!Array.isArray(data)) return [];
     return data
-      .map((row) => mapVtexProduct(row as Record<string, unknown>, this.id, sellerId))
+      .map((row) => this.withAbsoluteUrl(mapVtexProduct(row as Record<string, unknown>, this.id, sellerId)))
       .filter((product): product is Product => product != null);
   }
 

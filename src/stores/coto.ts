@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { httpClient } from "../core/http.js";
 import { round2, unitPriceFromFormat, unitPriceFromPack } from "../core/money.js";
-import { promosFromCoto } from "../core/promos.js";
+import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
 import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
 
 const CONSTRUCTOR_KEY = process.env.COTO_CONSTRUCTOR_KEY || "key_r6xzz4IAoTWcipni";
@@ -40,7 +40,8 @@ function padStore(storeId: string | undefined): string {
 }
 
 function num(value: unknown): number | undefined {
-  const parsed = typeof value === "number" ? value : Number(String(value ?? "").replace(",", "."));
+  if (value == null || value === "") return undefined;
+  const parsed = typeof value === "number" ? value : Number(String(value).replace(",", "."));
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
@@ -55,18 +56,28 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     prices[0];
   const shelf = num(selected?.listPrice) ?? num(data.product_list_price) ?? 0;
   const list = num(data.product_list_price) ?? shelf;
-  const availableIds = Array.isArray(data.store_availability) ? data.store_availability.map((id) => padStore(String(id))) : [];
-  const priceIds = prices.map((price) => padStore(String(price.store || ""))).filter(Boolean);
-  const storeIds = [...new Set([...availableIds, ...priceIds])];
-  const available = storeIds.length === 0 ? shelf > 0 : storeIds.includes(padStore(storeId));
+  const availabilityRaw = data.store_availability;
+  const availabilityKnown = Array.isArray(availabilityRaw);
+  const availableIds = availabilityKnown ? availabilityRaw.map((id) => padStore(String(id))) : [];
+  const selectedStore = padStore(storeId);
+  const available = availabilityKnown ? availableIds.includes(selectedStore) : shelf > 0;
+  const tax = num(selected?.priceWithoutTax);
+  const priceReliable = available || (tax != null && tax > 0);
   const ean = data.product_main_ean ? String(data.product_main_ean) : undefined;
   const plu = data.sku_plu != null ? String(data.sku_plu) : "";
   const id = data.id ? String(data.id) : plu ? `prod${plu.padStart(8, "0")}` : name;
   const skuId = data.sku_id ? String(data.sku_id) : plu;
   const formatQty = num(data.product_format_quantity);
+  const price = round2(shelf);
   const unit =
-    unitPriceFromPack(name, shelf) ||
-    unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, shelf);
+    unitPriceFromPack(name, price) ||
+    unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
+  const promos = promosFromCoto(data, price);
+  const alerts: string[] = [];
+  if (availabilityKnown && !available) alerts.push("Sin stock en la sucursal de precios.");
+  if (!priceReliable) {
+    alerts.push("Precio indexado sin confirmar: no hay precio sin impuestos ni stock en la sucursal.");
+  }
   return {
     store: "coto",
     id,
@@ -74,17 +85,21 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     name,
     brand: data.product_brand ? String(data.product_brand) : undefined,
     ean: ean && ean !== "null" ? ean : undefined,
-    url: cotoUrl(data, padStore(storeId), plu),
+    url: cotoUrl(data, selectedStore, plu),
     imageUrl: data.image_url ? String(data.image_url) : undefined,
-    price: round2(shelf),
+    price,
     listPrice: round2(Math.max(list, shelf)),
     currency: "ARS",
     available,
-    stockReliable: false,
+    ...(availabilityKnown && !available ? { stock: 0 } : {}),
+    stockReliable: availabilityKnown && !available,
+    priceReliable,
     unit,
-    promos: promosFromCoto(data),
-    pricingStoreId: padStore(storeId),
-    availableStoreIds: storeIds.slice(0, 40),
+    promos,
+    bestEffectivePrice: bestEffectivePrice(price, promos),
+    ...(alerts.length ? { alerts } : {}),
+    pricingStoreId: selectedStore,
+    availableStoreIds: availableIds.slice(0, 40),
   };
 }
 

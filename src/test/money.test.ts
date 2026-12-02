@@ -25,6 +25,12 @@ describe("precios y unidades", () => {
     assert.deepEqual(parsePackSize("Agua 2,25 lts"), { amount: 2.25, unit: "l" });
     assert.deepEqual(parsePackSize("Gaseosa 6 x 500 ml"), { amount: 3, unit: "l" });
     assert.equal(parsePackSize("Yerba sin gramaje"), null);
+    assert.deepEqual(parsePackSize("Jugo 200 cc"), { amount: 0.2, unit: "l" });
+    assert.deepEqual(parsePackSize("Papel higiénico Higienol Fresh 30 mts"), { amount: 30, unit: "m" });
+    assert.deepEqual(parsePackSize("Papel higiénico hoja simple Higienol Fresh x18 30 mts"), { amount: 540, unit: "m" });
+    assert.deepEqual(parsePackSize("Papel higiénico Higienol Fresh hoja simple 30 mts 4 uni"), { amount: 120, unit: "m" });
+    assert.deepEqual(parsePackSize("Papel higiénico 4 x 80 metros"), { amount: 320, unit: "m" });
+    assert.deepEqual(parsePackSize("Papel higiénico 12 rollos"), { amount: 12, unit: "un" });
   });
 
   it("calcula precio por kilo", () => {
@@ -39,6 +45,10 @@ describe("precios y unidades", () => {
     const carrefour = unitPriceFromGramaje({ factor: "0.001", consumo: "273", unit: "GRM" }, 2300);
     assert.equal(carrefour?.amount, 0.273);
     assert.equal(carrefour?.pricePerUnit, 8424.91);
+    const paper = unitPriceFromPack("Papel higiénico x18 30 mts", 10300);
+    assert.equal(paper?.unit, "m");
+    assert.equal(paper?.amount, 540);
+    assert.equal(paper?.pricePerUnit, 19.07);
   });
 
   it("lee importes de Coto con punto decimal o miles", () => {
