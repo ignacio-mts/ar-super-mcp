@@ -1,0 +1,138 @@
+export type SortOrder = "relevance" | "price_asc" | "price_desc";
+
+export type PromoKind = "price" | "quantity" | "payment" | "other";
+
+export interface Promo {
+  label: string;
+  kind: PromoKind;
+  description?: string;
+  minimumQuantity?: number;
+  percentOff?: number;
+  promoPrice?: number;
+  regularPrice?: number;
+}
+
+export type BaseUnit = "kg" | "l" | "un";
+
+export interface UnitPrice {
+  amount: number;
+  unit: BaseUnit;
+  pricePerUnit: number;
+  label: string;
+}
+
+export interface Product {
+  store: string;
+  id: string;
+  skuId: string;
+  name: string;
+  brand?: string;
+  ean?: string;
+  url: string;
+  imageUrl?: string;
+  price: number;
+  listPrice: number;
+  currency: "ARS";
+  available: boolean;
+  stock?: number;
+  stockReliable: boolean;
+  sellerId?: string;
+  sellerName?: string;
+  unit?: UnitPrice;
+  promos: Promo[];
+  pricingStoreId?: string;
+  availableStoreIds?: string[];
+}
+
+export interface SearchResult {
+  store: string;
+  storeName: string;
+  query: string;
+  total?: number;
+  products: Product[];
+  postalCode?: string;
+  pricingStoreId?: string;
+  note?: string;
+}
+
+export interface LocationOption {
+  id: string;
+  name: string;
+  kind: "postal_code" | "seller" | "branch" | "pricing_store";
+  postalCode?: string;
+  city?: string;
+  address?: string;
+  sellerId?: string;
+  note?: string;
+}
+
+export interface StoreContext {
+  postalCode?: string;
+  storeId?: string;
+  sellerId?: string;
+  limit?: number;
+  sort?: SortOrder;
+}
+
+export interface CartItem {
+  productId: string;
+  skuId: string;
+  sellerId?: string;
+  name: string;
+  quantity: number;
+  price: number;
+  listPrice: number;
+  ean?: string;
+  url: string;
+  imageUrl?: string;
+  promos: Promo[];
+  unit?: UnitPrice;
+  available: boolean;
+}
+
+export interface CartRemote {
+  synced: boolean;
+  orderFormId?: string;
+  total?: number;
+  checkoutUrl?: string;
+  messages: string[];
+}
+
+export interface Cart {
+  store: string;
+  items: CartItem[];
+  postalCode?: string;
+  pricingStoreId?: string;
+  updatedAt: string;
+  remote?: CartRemote;
+}
+
+export interface RemoteQuote {
+  orderFormId?: string;
+  synced: boolean;
+  total?: number;
+  checkoutUrl?: string;
+  messages: string[];
+  items: Array<{
+    skuId: string;
+    quantity: number;
+    price: number;
+    listPrice: number;
+    available: boolean;
+  }>;
+}
+
+export interface StoreAdapter {
+  id: string;
+  name: string;
+  homepage: string;
+  /** El armado del carrito en este servidor no pide usuario. */
+  loginRequiredToBuildCart: boolean;
+  /** Pagar y cerrar el pedido se hace en el sitio, con la sesión del usuario. */
+  loginRequiredToPay: boolean;
+  limitations: string;
+  search(query: string, ctx: StoreContext): Promise<SearchResult>;
+  getProduct(id: string, ctx: StoreContext): Promise<Product | null>;
+  listLocations(ctx: StoreContext): Promise<LocationOption[]>;
+  quoteCart?(cart: Cart): Promise<RemoteQuote>;
+}

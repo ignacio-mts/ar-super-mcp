@@ -1,0 +1,182 @@
+[
+  {
+    "id": "1",
+    "name": "LANUS",
+    "address": "AV. PRES. BERNARDINO RIVADAVIA 2602",
+    "city": "GRAN BUENOS AIRES"
+  },
+  {
+    "id": "2",
+    "name": "HONDURAS",
+    "address": "HONDURAS 3862",
+    "city": "PALERMO"
+  },
+  {
+    "id": "3",
+    "name": "MATADEROS",
+    "address": "Av. Eva Peron 4760",
+    "city": "CAPITAL FEDERAL"
+  },
+  {
+    "id": "4",
+    "name": "BALVANERA",
+    "address": "México 2236",
+    "city": "SAN CRISTOBAL"
+  },
+  {
+    "id": "5",
+    "name": "VILLA DEVOTO",
+    "address": "Segurola 1701",
+    "city": "DEVOTO"
+  },
+  {
+    "id": "6",
+    "name": "ABASTO",
+    "address": "Agüero 616",
+    "city": "ABASTO"
+  },
+  {
+    "id": "7",
+    "name": "VICENTE LOPEZ",
+    "address": "Av. Maipu 1758",
+    "city": "VICENTE LOPEZ"
+  },
+  {
+    "id": "8",
+    "name": "TEMPERLEY",
+    "address": "Hipolito Yrigoyen 10699",
+    "city": "LOMAS DE ZAMORA"
+  },
+  {
+    "id": "9",
+    "name": "CIUDADELA",
+    "address": "Comesaña 4056",
+    "city": "CIUDADELA"
+  },
+  {
+    "id": "10",
+    "name": "JOSE C. PAZ",
+    "address": "Hipolito Yrigoyen 1826",
+    "city": "JOSE C PAZ"
+  },
+  {
+    "id": "11",
+    "name": "RETIRO",
+    "address": "Av. Antartica Argentina 1160",
+    "city": "CAPITAL FEDERAL"
+  },
+  {
+    "id": "12",
+    "name": "ALTO ROSARIO",
+    "address": "Av. Junin y Thedy",
+    "city": "ROSARIO"
+  },
+  {
+    "id": "13",
+    "name": "SAAVEDRA",
+    "address": "Av. Ricardo Balbín 4027",
+    "city": "SAAVEDRA"
+  },
+  {
+    "id": "14",
+    "name": "MALVINAS ARGENTINAS",
+    "address": "Av. Constituyentes 1650",
+    "city": "MALVINAS ARGENTINAS"
+  },
+  {
+    "id": "15",
+    "name": "MUNRO",
+    "address": "Av. Mitre 2951",
+    "city": "VICENTE LOPEZ"
+  },
+  {
+    "id": "16",
+    "name": "MORENO",
+    "address": "Av.Victorica 660 (entre Sarratea y Arellano)",
+    "city": "MORENO"
+  },
+  {
+    "id": "17",
+    "name": "BARRACAS",
+    "address": "Gaspar M. de Jovellanos 151",
+    "city": "CAPITAL FEDERAL"
+  },
+  {
+    "id": "18",
+    "name": "AVELLANEDA",
+    "address": "Avenida Mitre 3400",
+    "city": "SARANDI"
+  },
+  {
+    "id": "19",
+    "name": "QUILMES",
+    "address": "Hipolito Yrigoyen 380",
+    "city": "QUILMES"
+  },
+  {
+    "id": "20",
+    "name": "NEUQUEN",
+    "address": "RUTA PROVINCIAL N 7 Y DR RAMON",
+    "city": "NEUQUEN"
+  },
+  {
+    "id": "21",
+    "name": "MADARIAGA",
+    "address": "Ruta 11 Km 404",
+    "city": "COSTA"
+  },
+  {
+    "id": "22",
+    "name": "MAR DEL TUYU",
+    "address": "Ruta 11 Km 330",
+    "city": "COSTA"
+  },
+  {
+    "id": "23",
+    "name": "GARIN",
+    "address": " AV GRAL MANUEL BELGRANO 950",
+    "city": "GRAN BUENOS AIRES"
+  },
+  {
+    "id": "24",
+    "name": "MORON",
+    "address": " Gral. Juan Jose Valle 51",
+    "city": "GRAN BUENOS AIRES"
+  },
+  {
+    "id": "25",
+    "name": "EZEIZA",
+    "address": "PROV. 205 E/RP 52 Y CALLES S. CABRAL Y S. SALVADORES",
+    "city": "GRAN BUENOS AIRES"
+  },
+  {
+    "id": "26",
+    "name": "MENDOZA",
+    "address": "Av. Peru y Carlos Pellegrini",
+    "city": "MENDOZA"
+  },
+  {
+    "id": "27",
+    "name": "POMPEYA",
+    "address": "AV. FRANCISCO RABANAL 1345",
+    "city": "CAPITAL FEDERAL"
+  },
+  {
+    "id": "28",
+    "name": "Mar del Plata",
+    "address": "Av. Jorge Newbery 4750",
+    "city": "COSTA"
+  },
+  {
+    "id": "29",
+    "name": "NORDELTA",
+    "address": "Av. Agustín M. García 5548",
+    "city": "TIGRE"
+  },
+  {
+    "id": "30",
+    "name": "SPINETTO",
+    "address": "Matheu 220",
+    "city": "CAPITAL FEDERAL"
+  }
+]
