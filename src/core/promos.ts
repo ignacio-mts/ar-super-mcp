@@ -30,9 +30,19 @@ export function isBannerPromo(label: string): boolean {
   return /hasta\s+\d|hasta\s+2d|cyber|hot\s*sale|black\s*(friday|week)|monday|exclusivo\s*online/i.test(label);
 }
 
+function nxmDeal(label: string): { take: number; pay: number } | null {
+  const match = label.match(/(?:^|[^\d])(\d+)\s*x\s*(\d+)(?!\d)/i);
+  if (!match) return null;
+  const take = Number(match[1]);
+  const pay = Number(match[2]);
+  if (!(take > pay && pay >= 1 && take <= 12)) return null;
+  return { take, pay };
+}
+
 function shortLabel(label: string): string {
-  if (/2\s*x\s*1/i.test(label)) return "2x1";
-  const second = label.match(/2d[oa]\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
+  const deal = nxmDeal(label);
+  if (deal) return `${deal.take}x${deal.pay}`;
+  const second = label.match(/2d[oa](?:\s*unidad)?\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
   if (second && !/hasta/i.test(label)) return `2da al ${second[1].replace(",", ".")}%`;
   return label.trim();
 }
@@ -44,17 +54,51 @@ interface QuantityRule {
   percentOff: number;
 }
 
+/**
+ * "2da al 70%" en la góndola argentina es 70% de descuento en la segunda unidad
+ * (se paga el 30% de esa unidad). Llevando 2, el unitario queda en 65%.
+ */
+export function secondUnitDiscount(discountPercent: number): { factor: number; percentOff: number } | null {
+  if (!(discountPercent > 0 && discountPercent <= 100)) return null;
+  const secondPays = 1 - discountPercent / 100;
+  const factor = (1 + secondPays) / 2;
+  return { factor, percentOff: round2((1 - factor) * 100) };
+}
+
 function quantityRule(label: string): QuantityRule | null {
   if (isBannerPromo(label)) return null;
-  if (/2\s*x\s*1/i.test(label)) return { minimumQuantity: 2, factor: 0.5, percentOff: 50 };
-  const second = label.match(/2d[oa]\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
+  const deal = nxmDeal(label);
+  if (deal) {
+    const factor = deal.pay / deal.take;
+    return { minimumQuantity: deal.take, factor, percentOff: round2((1 - factor) * 100) };
+  }
+  const second = label.match(/2d[oa](?:\s*unidad)?\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
   if (second) {
-    const secondPays = Number(second[1].replace(",", ".")) / 100;
-    if (!(secondPays >= 0 && secondPays <= 1)) return null;
-    const factor = (1 + secondPays) / 2;
-    return { minimumQuantity: 2, factor, percentOff: round2((1 - factor) * 100) };
+    const discount = secondUnitDiscount(Number(second[1].replace(",", ".")));
+    if (!discount) return null;
+    return { minimumQuantity: 2, ...discount };
   }
   return null;
+}
+
+function fixedUnitPrice(
+  label: string,
+  params: Array<{ name: string; value: string }>,
+): { price: number; minimumQuantity?: number } | null {
+  const qtyMatch = label.match(/llevando\s*(\d+)/i);
+  const minimumQuantity = qtyMatch ? Number(qtyMatch[1]) : undefined;
+  const labeled = label.match(/\$\s*(\d[\d.]*(?:,\d{1,2})?)\s*(?:c\/u|cada|por\s*unidad)/i);
+  if (labeled) {
+    const price = parseMoney(labeled[1]);
+    if (price != null && price > 0) return { price, ...(minimumQuantity ? { minimumQuantity } : {}) };
+  }
+  const max = params.find((param) => /maximumunitpricediscount/i.test(param.name));
+  if (!max) return null;
+  let value = Number(max.value);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  // VTEX manda el tope en centavos: 189900 = $1899.
+  if (value >= 1000 && value % 100 === 0) value = round2(value / 100);
+  return { price: value, ...(minimumQuantity ? { minimumQuantity } : {}) };
 }
 
 export function promoFromVtexTeaser(raw: unknown): Promo | null {
@@ -78,6 +122,19 @@ export function promoFromVtexTeaser(raw: unknown): Promo | null {
   const effectPercent = percent ? num(percent.value) : undefined;
   const hasBins = params.some((param) => /bin|restriction/i.test(param.name));
   const banner = isBannerPromo(original);
+  const fixed = banner ? null : fixedUnitPrice(original, params);
+  if (fixed) {
+    const qty = fixed.minimumQuantity ?? (minimumQuantity && minimumQuantity > 1 ? minimumQuantity : undefined);
+    return {
+      label: original.replace(/\s+/g, " ").trim(),
+      kind: "quantity",
+      description: `${original.trim()} · precio fijo por unidad`,
+      ...(qty ? { minimumQuantity: qty } : {}),
+      promoPrice: fixed.price,
+      effectiveUnitPrice: fixed.price,
+      affectsPrice: true,
+    };
+  }
   const paymentish = !banner && (hasBins || /tarjeta|banco|visa|master|amex|naranja|cabal/i.test(original));
   const rule = quantityRule(original);
   const quantityish = rule != null || (!banner && minimumQuantity != null && minimumQuantity >= 2 && /2\s*x|2da|2do|llevando/i.test(original));
@@ -86,7 +143,14 @@ export function promoFromVtexTeaser(raw: unknown): Promo | null {
   const percentOff = rule?.percentOff ?? (paymentish || kind === "price" ? effectPercent : undefined);
   const affectsPrice = !banner && !paymentish && (rule != null || (kind === "price" && effectPercent != null));
   const bits = [original === label ? label : original];
-  if (rule) {
+  if (rule && /2d[oa]/i.test(original)) {
+    const discount = original.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    bits.push(
+      discount
+        ? `${discount[1]}% de descuento en la 2.ª unidad. Unitario efectivo ${round2(rule.factor * 100)}% llevando ${rule.minimumQuantity}`
+        : `unitario efectivo ${round2(rule.factor * 100)}% del precio llevando ${rule.minimumQuantity}`,
+    );
+  } else if (rule) {
     bits.push(`unitario efectivo ${round2(rule.factor * 100)}% del precio llevando ${rule.minimumQuantity}`);
   } else if (minimumQuantity && minimumQuantity > 1) {
     bits.push(`mínimo ${minimumQuantity} u.`);
@@ -245,11 +309,16 @@ interface CotoRule {
 function cotoRule(taking: string, discountText: string): CotoRule | null {
   const text = `${taking} ${discountText}`;
   if (/2\s*x\s*1/i.test(text)) return { minimumQuantity: 2, percentOff: 50, factor: 0.5, kind: "quantity" };
-  const second = text.match(/2d[oa]\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
+  const second = text.match(/2d[oa](?:\s*unidad)?\s*al\s*(\d+(?:[.,]\d+)?)\s*%/i);
   if (second) {
-    const secondPays = Number(second[1].replace(",", ".")) / 100;
-    const factor = (1 + secondPays) / 2;
-    return { minimumQuantity: 2, percentOff: round2((1 - factor) * 100), factor, kind: "quantity" };
+    const discount = secondUnitDiscount(Number(second[1].replace(",", ".")));
+    if (!discount) return null;
+    return { minimumQuantity: 2, ...discount, kind: "quantity" };
+  }
+  const deal = nxmDeal(text);
+  if (deal) {
+    const factor = deal.pay / deal.take;
+    return { minimumQuantity: deal.take, factor, percentOff: round2((1 - factor) * 100), kind: "quantity" };
   }
   const pct = discountText.match(/(\d+(?:[.,]\d+)?)\s*%/);
   if (!pct) return null;

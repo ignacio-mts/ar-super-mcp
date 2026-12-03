@@ -1,5 +1,6 @@
 import { httpClient } from "../core/http.js";
 import {
+  combineUnitPrices,
   fromCents,
   normalizePostal,
   normalizeShelfPrices,
@@ -12,6 +13,7 @@ import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "..
 import type {
   Cart,
   LocationOption,
+  PriceSource,
   Product,
   RemoteQuote,
   SearchResult,
@@ -39,10 +41,19 @@ function specString(product: Record<string, unknown>, key: string): string | und
   const value = product[key];
   if (Array.isArray(value)) {
     const first = value[0];
-    return first == null ? undefined : String(first);
+    if (first != null && typeof first !== "object") return String(first);
+  } else if (value != null && typeof value !== "object") {
+    return String(value);
   }
-  if (value == null) return undefined;
-  return String(value);
+  const props = product.properties;
+  if (!Array.isArray(props)) return undefined;
+  const hit = props.find((entry) => {
+    const row = entry as { name?: unknown };
+    return String(row?.name || "").toLowerCase() === key.toLowerCase();
+  }) as { values?: unknown } | undefined;
+  const values = hit?.values;
+  if (Array.isArray(values) && values[0] != null) return String(values[0]);
+  return undefined;
 }
 
 function decodeSegment(token: string): { channel?: string; regionId?: string } {
@@ -57,42 +68,58 @@ function decodeSegment(token: string): { channel?: string; regionId?: string } {
   }
 }
 
+function offerOf(seller: Record<string, unknown>): Record<string, unknown> {
+  return (seller.commertialOffer || {}) as Record<string, unknown>;
+}
+
+function sellerInStock(seller: Record<string, unknown>): boolean {
+  const offer = offerOf(seller);
+  const qty = Number(offer.AvailableQuantity);
+  return offer.IsAvailable !== false && Number.isFinite(qty) && qty > 0;
+}
+
+function pickItem(items: Record<string, unknown>[], matchId?: string): Record<string, unknown> | undefined {
+  const matched = matchId
+    ? items.filter((item) => String(item.itemId || "") === matchId || String(item.ean || "") === matchId)
+    : [];
+  const pool = matched.length ? matched : items;
+  return pool.find((item) => ((item.sellers as Record<string, unknown>[]) || []).some(sellerInStock)) || pool[0];
+}
+
 export function mapVtexProduct(
   raw: Record<string, unknown>,
   storeId: string,
   preferredSeller?: string,
+  matchId?: string,
 ): Product | null {
   const items = Array.isArray(raw.items) ? (raw.items as Record<string, unknown>[]) : [];
-  const item = items[0];
+  const item = pickItem(items, matchId);
   if (!item) return null;
   const sellers = Array.isArray(item.sellers) ? (item.sellers as Record<string, unknown>[]) : [];
   const seller =
-    sellers.find((entry) => preferredSeller && String(entry.sellerId) === preferredSeller) ||
-    sellers.find((entry) => {
-      const offer = (entry.commertialOffer || {}) as Record<string, unknown>;
-      return Number(offer.AvailableQuantity) > 0 || offer.IsAvailable === true;
-    }) ||
+    sellers.find((entry) => preferredSeller && String(entry.sellerId) === preferredSeller && sellerInStock(entry)) ||
+    sellers.find((entry) => sellerInStock(entry)) ||
     sellers[0];
   if (!seller) return null;
-  const offer = (seller.commertialOffer || {}) as Record<string, unknown>;
+  const offer = offerOf(seller);
   const prices = resolveShelfPrices(raw, offer);
   const stockRaw = Number(offer.AvailableQuantity);
-  const stockReliable = Number.isFinite(stockRaw) && stockRaw >= 0 && stockRaw < 9999;
-  const available = offer.IsAvailable === false || stockRaw === 0 ? false : prices.price > 0;
+  const stockKnown = Number.isFinite(stockRaw) && stockRaw >= 0;
+  const stockReliable = stockKnown && stockRaw < 9999;
+  const available = offer.IsAvailable === false || !stockKnown || stockRaw === 0 ? false : prices.price > 0;
   const images = Array.isArray(item.images) ? (item.images as Record<string, unknown>[]) : [];
   const ean = item.ean ? String(item.ean) : undefined;
   const name = String(raw.productName || item.nameComplete || item.name || "");
-  const unit =
-    unitPriceFromGramaje(
-      {
-        factor: specString(raw, "Gramaje factor de conversión"),
-        consumo: specString(raw, "Gramaje de unidad de consumo"),
-        unit: specString(raw, "Gramaje de unidad de medida"),
-      },
-      prices.price,
-    ) ||
-    unitPriceFromPack(name, prices.price) ||
-    unitPriceFromMeasurement(item, prices.price);
+  const fromName = unitPriceFromPack(name, prices.price);
+  const fromGramaje = unitPriceFromGramaje(
+    {
+      factor: specString(raw, "Gramaje factor de conversión"),
+      consumo: specString(raw, "Gramaje de unidad de consumo"),
+      unit: specString(raw, "Gramaje de unidad de medida"),
+    },
+    prices.price,
+  );
+  const unit = combineUnitPrices(fromName, fromGramaje, prices.price) || unitPriceFromMeasurement(item, prices.price);
   const promos = withImplicitPromo(
     promosFromVtexProduct(offer, raw.clusterHighlights, prices.price),
     prices.price,
@@ -112,6 +139,7 @@ export function mapVtexProduct(
     price: prices.price,
     listPrice: prices.listPrice,
     currency: "ARS",
+    priceSource: prices.priceSource,
     available,
     ...(stockReliable ? { stock: stockRaw } : {}),
     stockReliable,
@@ -141,12 +169,40 @@ function rangeNumber(raw: Record<string, unknown>, key: "sellingPrice" | "listPr
 function resolveShelfPrices(
   raw: Record<string, unknown>,
   offer: Record<string, unknown>,
-): { price: number; listPrice: number } {
+): { price: number; listPrice: number; priceSource: PriceSource } {
   const rangeSell = rangeNumber(raw, "sellingPrice");
   const rangeList = rangeNumber(raw, "listPrice");
-  const price = rangeSell ?? Number(offer.Price);
-  const list = rangeList ?? Number(offer.ListPrice);
-  return normalizeShelfPrices(price, list);
+  const offerPrice = Number(offer.Price);
+  const offerListPrice = Number(offer.ListPrice);
+  const price = rangeSell ?? offerPrice;
+  const list = rangeList ?? offerListPrice;
+  const normalized = normalizeShelfPrices(price, list);
+  return {
+    ...normalized,
+    priceSource: {
+      source: rangeSell != null ? "priceRange" : "commercialOffer",
+      ...(rangeSell != null ? { sellingPrice: rangeSell } : {}),
+      ...(rangeList != null ? { listPrice: rangeList } : {}),
+      ...(Number.isFinite(offerPrice) ? { offerPrice } : {}),
+      ...(Number.isFinite(offerListPrice) ? { offerListPrice } : {}),
+    },
+  };
+}
+
+/** El catálogo viejo todavía publica el SKU, pero la búsqueda de la tienda no lo ofrece en este CP. */
+export function unlistedCatalogProduct(product: Product): Product {
+  const alerts = [...(product.alerts ?? [])];
+  const note = "No está en la búsqueda de la tienda para este CP. El precio del catálogo viejo no se usa para comparar.";
+  if (!alerts.some((alert) => /sin stock/i.test(alert))) alerts.unshift("Sin stock");
+  if (!alerts.includes(note)) alerts.push(note);
+  return {
+    ...product,
+    available: false,
+    stock: 0,
+    stockReliable: true,
+    priceReliable: false,
+    alerts,
+  };
 }
 
 function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {
@@ -204,10 +260,13 @@ export class VtexStore implements StoreAdapter {
     const segment = await this.segment(postalCode);
     const trimmed = id.trim();
     const exact = (product: Product) => product.id === trimmed || product.skuId === trimmed || product.ean === trimmed;
-    if (/^\d{8,14}$/.test(trimmed) || /^\d+$/.test(trimmed)) {
+    const eanLookup = /^\d{8,14}$/.test(trimmed);
+    let storefrontMiss = false;
+    if (eanLookup || /^\d+$/.test(trimmed)) {
       const rows = await this.searchIntelligent(trimmed, 8, "relevance", segment, ctx.sellerId, false);
       const match = rows?.find(exact);
       if (match) return match;
+      if (rows && eanLookup) storefrontMiss = true;
     }
     const filters: string[] = [];
     if (/^\d{8,14}$/.test(trimmed)) filters.push(`alternateIds_Ean:${trimmed}`);
@@ -219,10 +278,12 @@ export class VtexStore implements StoreAdapter {
     for (const filter of filters) {
       const rows = await this.searchFilter(filter, segment, ctx.sellerId);
       const match = rows.find(exact);
-      if (match) return match;
+      if (match) return storefrontMiss ? unlistedCatalogProduct(match) : match;
     }
     const fallback = await this.searchPath(trimmed, 8, "relevance", segment, ctx.sellerId, false);
-    return fallback.find(exact) || null;
+    const found = fallback.find(exact);
+    if (!found) return null;
+    return storefrontMiss ? unlistedCatalogProduct(found) : found;
   }
 
   async listLocations(ctx: StoreContext): Promise<LocationOption[]> {

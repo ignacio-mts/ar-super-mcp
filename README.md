@@ -148,12 +148,13 @@ El token dura 30 minutos, es de un solo uso y se invalida si cambia el carrito.
 
 ## Precio por unidad y promos
 
-- Se calcula precio por kg, litro, metro o unidad. Si el catálogo no trae la unidad, se lee del nombre: g, kg, ml, l, cc, metros (`mts`, `mt`, `m`) y rollos o unidades. `x18 30 mts` son 540 m; `30 mts 4 uni` son 120 m.
-- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El `Price` del seller puede estar viejo. El `ListPrice` a veces viene ×100: si es al menos 50 veces el de venta, se divide por 100.
+- Se calcula precio por kg, litro, metro o unidad. Si el catálogo no trae la unidad, se lee del nombre: g, kg, ml, l, cc, metros (`mts`, `mt`, `m`) y rollos (`4 un`, `6 u`, `4 ud.`, `4x`, `4x30`). Los metros del paquete son rollos × metros por rollo. `30 m 4 un` y `4x30 m` son 120 m. También se publica `pricePerRoll`. Si el gramaje VTEX trae el total (320 m) y el nombre solo los metros de un rollo (80 m), se usa el total.
+- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El producto trae `priceSource` con ese rango y el `Price` crudo del seller. El `ListPrice` a veces viene ×100: si es al menos 50 veces el de venta, se divide por 100.
 - En Coto el stock es `store_availability`. Estar en la lista de precios de una sucursal no alcanza: si la sucursal no está ahí, el producto queda sin stock y no gana el compare. Si además no hay precio sin impuestos, el precio indexado se marca como no confiable.
 - Un "Llevando 2 · 10%Dto" se calcula con la regla de la etiqueta (10% sobre el precio regular). Si el `discountPrice` de Constructor no coincide, no se usa.
 - Si el precio de lista es mayor que el de venta y ninguna promo lo explica, se agrega una promo `precio_rebajado` con el porcentaje.
-- Dos promos de cantidad en el mismo SKU (2x1 y 2da al 70%) no se suman. `bestEffectivePrice` es la mejor de las dos, por separado. "2da al 70%" significa que la segunda unidad sale al 70% del precio.
+- Dos promos de cantidad en el mismo SKU (2x1 y 2da al 70%) no se suman. `bestEffectivePrice` es la mejor de las dos, por separado. "2da al 70%" es 70% de descuento en la segunda unidad: se paga el 30% de esa unidad y, llevando 2, el unitario queda en 65%. "3x2" es pagar 2 y llevar 3. "Llevando 2 a $1899 c/u" es un precio fijo por unidad y sí baja el precio efectivo.
+- Si un EAN está en el catálogo viejo de VTEX pero no en la búsqueda de la tienda para ese CP, queda sin stock y con precio no confiable. No gana el compare.
 - Banners como "Hasta 80% off" o Cyber Monday quedan con `affectsPrice: false` y no entran en el cálculo. El descuento de tarjeta tampoco baja el precio de góndola.
 - La comparación junta por EAN. Si el EAN está en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual (sin stock si no se puede comprar).
 - Un precio menor al 50% de la mediana del grupo se marca outlier y no gana la comparación.

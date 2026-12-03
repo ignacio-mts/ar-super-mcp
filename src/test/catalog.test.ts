@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { compareSearch, groupOffers } from "../stores/compare.js";
 import { mapCotoHit } from "../stores/coto.js";
-import { mapVtexProduct } from "../stores/vtex.js";
+import { mapVtexProduct, unlistedCatalogProduct } from "../stores/vtex.js";
 import type { Product, SearchResult, StoreAdapter } from "../core/types.js";
 
 describe("mapeo de catálogo", () => {
@@ -203,6 +203,121 @@ describe("mapeo de catálogo", () => {
     assert.equal(product?.unit?.amount, 1);
     assert.equal(product?.unit?.unit, "kg");
     assert.equal(product?.skuId, "314524");
+    assert.equal(product?.priceSource?.source, "priceRange");
+    assert.equal(product?.priceSource?.sellingPrice, 6100);
+    assert.equal(product?.priceSource?.offerPrice, 2899);
+  });
+
+  it("usa el gramaje en metros cuando el nombre solo trae el rollo", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Papel Higiénico Elegante Blanco Max 80mts",
+        link: "https://www.masonline.com.ar/papel/p",
+        "Gramaje factor de conversión": ["320"],
+        "Gramaje de unidad de medida": ["M"],
+        "Gramaje de unidad de consumo": ["1"],
+        items: [
+          {
+            itemId: "2",
+            ean: "7793344904228",
+            measurementUnit: "un",
+            unitMultiplier: 1,
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 5600, ListPrice: 5600, AvailableQuantity: 6, IsAvailable: true } }],
+          },
+        ],
+      },
+      "changomas",
+    );
+    assert.equal(product?.unit?.amount, 320);
+    assert.equal(product?.unit?.rolls, 4);
+    assert.equal(product?.unit?.metersPerRoll, 80);
+    assert.equal(product?.unit?.pricePerUnit, 17.5);
+    assert.equal(product?.unit?.pricePerRoll, 1400);
+
+    const fromSearch = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Papel Higiénico Elegante Blanco Max 80mts",
+        properties: [
+          { name: "Gramaje factor de conversión", values: ["320"] },
+          { name: "Gramaje de unidad de medida", values: ["M"] },
+          { name: "Gramaje de unidad de consumo", values: ["1"] },
+        ],
+        items: [
+          {
+            itemId: "2",
+            ean: "7793344904228",
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 5599, ListPrice: 5599, AvailableQuantity: 4, IsAvailable: true } }],
+          },
+        ],
+      },
+      "changomas",
+    );
+    assert.equal(fromSearch?.unit?.amount, 320);
+    assert.equal(fromSearch?.unit?.rolls, 4);
+    assert.equal(fromSearch?.unit?.pricePerUnit, 17.5);
+  });
+
+  it("un ítem sin stock no se vende, y otro ítem con stock sí", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "9",
+        productName: "Leche 1 l",
+        items: [
+          {
+            itemId: "1",
+            ean: "7790742357007",
+            sellers: [
+              { sellerId: "1", commertialOffer: { Price: 406.41, ListPrice: 33588, AvailableQuantity: 0, IsAvailable: false } },
+            ],
+          },
+          {
+            itemId: "2",
+            ean: "7790742363107",
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 3031, ListPrice: 3031, AvailableQuantity: 8, IsAvailable: true } }],
+          },
+        ],
+      },
+      "vea",
+    );
+    assert.equal(product?.skuId, "2");
+    assert.equal(product?.available, true);
+    assert.equal(product?.price, 3031);
+    const gone = mapVtexProduct(
+      {
+        productId: "9",
+        productName: "Leche Uat Entera Ls 3carton 1l",
+        items: [
+          {
+            itemId: "322157",
+            ean: "7790742357007",
+            sellers: [
+              {
+                sellerId: "1",
+                sellerName: "Vea Argentina",
+                commertialOffer: { Price: 406.41, ListPrice: 33588, AvailableQuantity: 0, IsAvailable: false },
+              },
+            ],
+          },
+        ],
+      },
+      "vea",
+      undefined,
+      "7790742357007",
+    );
+    assert.equal(gone?.available, false);
+    assert.equal(gone?.stock, 0);
+    const unlisted = unlistedCatalogProduct({
+      ...(gone as NonNullable<typeof gone>),
+      available: true,
+      priceReliable: true,
+      stockReliable: false,
+    });
+    assert.equal(unlisted.available, false);
+    assert.equal(unlisted.priceReliable, false);
+    assert.equal(unlisted.price, 406.41);
+    assert.match(unlisted.alerts?.join(" ") || "", /catálogo viejo/);
   });
 
   it("arma una promo precio_rebajado cuando la lista es mayor que la venta", () => {
@@ -308,6 +423,48 @@ describe("mapeo de catálogo", () => {
     assert.match(jumbo?.alert || "", /50%/);
     assert.equal(groups[0]?.cheapest?.store, "disco");
     assert.ok((groups[0]?.alerts.length ?? 0) > 0);
+  });
+
+  it("no marca outlier si el mismo EAN quedó en metros distintos", () => {
+    const row = (store: string, amount: number, price: number): SearchResult => ({
+      store,
+      storeName: store,
+      query: "papel",
+      products: [
+        {
+          store,
+          id: "1",
+          skuId: "1",
+          name: "Papel 30 m",
+          ean: "7790250015536",
+          url: "https://example.test/p",
+          price,
+          listPrice: price,
+          currency: "ARS",
+          available: true,
+          stockReliable: true,
+          priceReliable: true,
+          promos: [],
+          unit: {
+            amount,
+            unit: "m",
+            pricePerUnit: Math.round((price / amount) * 100) / 100,
+            label: "",
+            ...(amount === 120 ? { rolls: 4, metersPerRoll: 30, pricePerRoll: price / 4 } : {}),
+          },
+        },
+      ],
+    });
+    const groups = groupOffers([
+      row("carrefour", 120, 2649),
+      row("dia", 30, 2600),
+      row("jumbo", 30, 2700),
+      row("vea", 30, 2650),
+    ]);
+    assert.equal(groups[0]?.comparableUnit, null);
+    assert.equal(groups[0]?.offers.some((offer) => offer.outlier), false);
+    assert.match(groups[0]?.alerts.join(" ") || "", /contenido declarado/);
+    assert.equal(groups[0]?.cheapest?.store, "dia");
   });
 
   it("un EAN sin stock no gana el compare", () => {

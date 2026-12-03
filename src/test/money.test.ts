@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  combineUnitPrices,
   formatArs,
   normalizePostal,
   normalizeShelfPrices,
@@ -27,10 +28,63 @@ describe("precios y unidades", () => {
     assert.equal(parsePackSize("Yerba sin gramaje"), null);
     assert.deepEqual(parsePackSize("Jugo 200 cc"), { amount: 0.2, unit: "l" });
     assert.deepEqual(parsePackSize("Papel higiénico Higienol Fresh 30 mts"), { amount: 30, unit: "m" });
-    assert.deepEqual(parsePackSize("Papel higiénico hoja simple Higienol Fresh x18 30 mts"), { amount: 540, unit: "m" });
-    assert.deepEqual(parsePackSize("Papel higiénico Higienol Fresh hoja simple 30 mts 4 uni"), { amount: 120, unit: "m" });
-    assert.deepEqual(parsePackSize("Papel higiénico 4 x 80 metros"), { amount: 320, unit: "m" });
-    assert.deepEqual(parsePackSize("Papel higiénico 12 rollos"), { amount: 12, unit: "un" });
+    assert.deepEqual(parsePackSize("Papel higiénico hoja simple Higienol Fresh x18 30 mts"), {
+      amount: 540,
+      unit: "m",
+      rolls: 18,
+      metersPerRoll: 30,
+    });
+    assert.deepEqual(parsePackSize("Papel higiénico Higienol Fresh hoja simple 30 mts 4 uni"), {
+      amount: 120,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 30,
+    });
+    assert.deepEqual(parsePackSize("Papel higiénico 4 x 80 metros"), {
+      amount: 320,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 80,
+    });
+    assert.deepEqual(parsePackSize("Papel higiénico 12 rollos"), { amount: 12, unit: "un", rolls: 12 });
+    assert.deepEqual(parsePackSize("Papel Higiénico HIGIENOL Plus 30 M 4 Un"), {
+      amount: 120,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 30,
+    });
+    assert.deepEqual(parsePackSize("Papel Higienico Elegante Simple Hoja 30 M 6 U"), {
+      amount: 180,
+      unit: "m",
+      rolls: 6,
+      metersPerRoll: 30,
+    });
+    assert.deepEqual(parsePackSize("Papel Higienico Campanita 4u 30 Mt"), {
+      amount: 120,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 30,
+    });
+    assert.deepEqual(parsePackSize("Papel Higienico Check Hoja Simple 80m 6u"), {
+      amount: 480,
+      unit: "m",
+      rolls: 6,
+      metersPerRoll: 80,
+    });
+    assert.deepEqual(parsePackSize("Papel Higienico Simple Hoja 80mts 4 Ud."), {
+      amount: 320,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 80,
+    });
+    assert.deepEqual(parsePackSize("Papel Higienico Felpita Doble Hoja 4x20"), {
+      amount: 80,
+      unit: "m",
+      rolls: 4,
+      metersPerRoll: 20,
+    });
+    assert.deepEqual(parsePackSize("Papel Higiénico Premium 4x"), { amount: 4, unit: "un", rolls: 4 });
+    assert.deepEqual(parsePackSize("Papel Higienico Elegante Blanco Hoja Simple 4u"), { amount: 4, unit: "un", rolls: 4 });
   });
 
   it("calcula precio por kilo", () => {
@@ -48,7 +102,22 @@ describe("precios y unidades", () => {
     const paper = unitPriceFromPack("Papel higiénico x18 30 mts", 10300);
     assert.equal(paper?.unit, "m");
     assert.equal(paper?.amount, 540);
+    assert.equal(paper?.rolls, 18);
+    assert.equal(paper?.metersPerRoll, 30);
     assert.equal(paper?.pricePerUnit, 19.07);
+    assert.equal(paper?.pricePerRoll, 572.22);
+    const pack = unitPriceFromPack("Papel Higiénico 30 M 4 Un", 4936.99);
+    assert.equal(pack?.amount, 120);
+    assert.equal(pack?.pricePerUnit, 41.14);
+    assert.equal(pack?.pricePerRoll, 1234.25);
+    const meters = unitPriceFromGramaje({ factor: "320", consumo: "1", unit: "M" }, 5600);
+    const named = unitPriceFromPack("Papel Higiénico Elegante Blanco Max 80mts", 5600);
+    const merged = combineUnitPrices(named, meters, 5600);
+    assert.equal(merged?.amount, 320);
+    assert.equal(merged?.rolls, 4);
+    assert.equal(merged?.metersPerRoll, 80);
+    assert.equal(merged?.pricePerUnit, 17.5);
+    assert.equal(merged?.pricePerRoll, 1400);
   });
 
   it("lee importes de Coto con punto decimal o miles", () => {

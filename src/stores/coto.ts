@@ -90,6 +90,12 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     price,
     listPrice: round2(Math.max(list, shelf)),
     currency: "ARS",
+    priceSource: {
+      source: "constructor",
+      sellingPrice: price,
+      offerPrice: price,
+      ...(Number.isFinite(list) ? { offerListPrice: round2(list) } : {}),
+    },
     available,
     ...(availabilityKnown && !available ? { stock: 0 } : {}),
     stockReliable: availabilityKnown && !available,

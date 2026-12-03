@@ -37,6 +37,16 @@ function sharedUnit(offers: CompareOffer[]): BaseUnit | null {
   return first;
 }
 
+/** Mismo EAN con 30 m en una cadena y 120 m en otra: no comparar el $/m. */
+function packsAgree(offers: CompareOffer[], unit: BaseUnit): boolean {
+  const amounts = offers.map((offer) => (offer.product.unit?.unit === unit ? offer.product.unit.amount : undefined));
+  if (amounts.some((amount) => amount == null || amount <= 0)) return false;
+  const nums = amounts as number[];
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  return min > 0 && max / min <= 1.25;
+}
+
 function offerValue(offer: CompareOffer, unit: BaseUnit | null): number {
   if (unit && offer.product.unit?.unit === unit) return offer.product.unit.pricePerUnit;
   return offer.product.price;
@@ -94,7 +104,15 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
   }
   const groups = [...byEan.values(), ...loose];
   for (const group of groups) {
-    if (group.ean) group.comparableUnit = sharedUnit(group.offers);
+    if (group.ean) {
+      const unit = sharedUnit(group.offers);
+      if (unit && !packsAgree(group.offers, unit)) {
+        group.comparableUnit = null;
+        group.alerts.push("El contenido declarado no coincide entre cadenas; se compara el precio del paquete.");
+      } else {
+        group.comparableUnit = unit;
+      }
+    }
     for (const offer of group.offers) {
       if (!offer.product.available && !offer.alert) {
         offer.alert = "Sin stock";

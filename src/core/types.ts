@@ -26,6 +26,25 @@ export interface UnitPrice {
   unit: BaseUnit;
   pricePerUnit: number;
   label: string;
+  /** Rollos del paquete, cuando el nombre los dice. */
+  rolls?: number;
+  /** Metros de cada rollo, antes de multiplicar por la cantidad. */
+  metersPerRoll?: number;
+  /** Precio del paquete dividido por la cantidad de rollos. */
+  pricePerRoll?: number;
+}
+
+export interface PriceSource {
+  /** De dónde salió el precio de góndola que se publica en `price`. */
+  source: "priceRange" | "commercialOffer" | "constructor";
+  /** Mínimo de priceRange.sellingPrice, cuando la tienda lo manda. */
+  sellingPrice?: number;
+  /** Mínimo de priceRange.listPrice, sin normalizar. */
+  listPrice?: number;
+  /** commertialOffer.Price o el precio de sucursal de Coto. */
+  offerPrice?: number;
+  /** commertialOffer.ListPrice, sin normalizar. */
+  offerListPrice?: number;
 }
 
 export interface Product {
@@ -40,6 +59,8 @@ export interface Product {
   price: number;
   listPrice: number;
   currency: "ARS";
+  /** priceRange de VTEX o el precio crudo de la fuente, además del precio ya normalizado. */
+  priceSource?: PriceSource;
   available: boolean;
   stock?: number;
   stockReliable: boolean;

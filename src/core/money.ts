@@ -88,23 +88,53 @@ function roundAmount(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-function pack(amount: number, unit: BaseUnit, price: number): UnitPrice | null {
+export interface PackSize {
+  amount: number;
+  unit: BaseUnit;
+  rolls?: number;
+  metersPerRoll?: number;
+}
+
+function pack(size: PackSize, price: number): UnitPrice | null {
+  const { amount, unit } = size;
   if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(price) || price < 0) return null;
   const normalized = roundAmount(amount);
   const pricePerUnit = round2(price / normalized);
   const amountLabel = Number.isInteger(normalized) ? String(normalized) : String(normalized).replace(".", ",");
+  const rolls = size.rolls && size.rolls > 0 ? size.rolls : undefined;
+  const metersPerRoll = size.metersPerRoll && size.metersPerRoll > 0 ? roundAmount(size.metersPerRoll) : undefined;
+  const pricePerRoll = rolls ? round2(price / rolls) : undefined;
+  const rollLabel =
+    rolls && metersPerRoll
+      ? `, ${rolls} × ${Number.isInteger(metersPerRoll) ? metersPerRoll : String(metersPerRoll).replace(".", ",")} m`
+      : rolls
+        ? `, ${rolls} rollos`
+        : "";
+  const perRollLabel = pricePerRoll != null && unit === "m" ? ` · ${formatArs(pricePerRoll)}/rollo` : "";
   return {
     amount: normalized,
     unit,
     pricePerUnit,
-    label: `${formatArs(pricePerUnit)}/${unit} (${amountLabel} ${unit})`,
+    label: `${formatArs(pricePerUnit)}/${unit} (${amountLabel} ${unit}${rollLabel})${perRollLabel}`,
+    ...(rolls ? { rolls } : {}),
+    ...(metersPerRoll ? { metersPerRoll } : {}),
+    ...(pricePerRoll != null ? { pricePerRoll } : {}),
   };
 }
+
+const LENGTH_TO_M: Record<string, number> = {
+  m: 1,
+  mt: 1,
+  mts: 1,
+  metro: 1,
+  metros: 1,
+};
 
 function toBase(quantity: number, unitRaw: string): { amount: number; unit: BaseUnit } | null {
   const unit = unitRaw.toLowerCase();
   if (MASS_TO_KG[unit] != null) return { amount: quantity * MASS_TO_KG[unit], unit: "kg" };
   if (VOL_TO_L[unit] != null) return { amount: quantity * VOL_TO_L[unit], unit: "l" };
+  if (LENGTH_TO_M[unit] != null) return { amount: quantity * LENGTH_TO_M[unit], unit: "m" };
   return null;
 }
 
@@ -112,30 +142,61 @@ function parseNumber(raw: string): number {
   return Number(raw.replace(",", "."));
 }
 
-/** Metros del rollo, y si el nombre dice cuántos rollos, el total. */
-function parseLength(source: string): { amount: number; unit: BaseUnit } | null {
-  const meter = source.match(/(\d+(?:[.,]\d+)?)\s*(metros|mts|metro|mt|m)\b/i);
+const ROLL_WORD = String.raw`(?:rollos|rollo|unidades|unidad|uni|un|uds|ud|u)`;
+
+function rollCount(source: string): number | undefined {
+  const labeled = [...source.matchAll(new RegExp(String.raw`(\d+)\s*${ROLL_WORD}\b`, "gi"))];
+  if (!labeled.length) return undefined;
+  const count = Number(labeled[labeled.length - 1][1]);
+  return count > 0 && count <= 80 ? count : undefined;
+}
+
+function leadRolls(before: string): number | undefined {
+  const lead = before.match(/(\d+)\s*[x×]\s*$/) || before.match(/[x×]\s*(\d+)\s*$/);
+  if (!lead) return undefined;
+  const count = Number(lead[1]);
+  return count > 0 && count <= 80 ? count : undefined;
+}
+
+/** Metros totales = rollos × metros por rollo. "4 Un", "6u" y "4 Ud." cuentan como rollos. */
+function parseLength(source: string): PackSize | null {
+  const meter = source.match(/(\d+(?:[.,]\d+)?)\s*(metros|mts|metro|mt|m)(?![²2a-z])/i);
   if (!meter || meter.index == null) return null;
   const each = parseNumber(meter[1]);
   if (!(each > 0)) return null;
-  const before = source.slice(0, meter.index);
-  const lead = before.match(/(\d+)\s*[x×]\s*$/) || before.match(/[x×]\s*(\d+)\s*$/);
-  const rolls = source.match(/(\d+)\s*(?:unidades|unidad|uni|uds|rollos|rollo)\b/);
-  const count = lead ? Number(lead[1]) : rolls ? Number(rolls[1]) : 1;
-  if (!(count > 0)) return null;
-  return { amount: each * count, unit: "m" };
+  const after = source.slice(meter.index + meter[0].length);
+  const trailing = after.match(/^\s*[x×]\s*(\d+)\b/);
+  const trailingCount = trailing && Number(trailing[1]) > 0 && Number(trailing[1]) <= 80 ? Number(trailing[1]) : undefined;
+  const count = leadRolls(source.slice(0, meter.index)) ?? rollCount(source) ?? trailingCount ?? 1;
+  return {
+    amount: each * count,
+    unit: "m",
+    ...(count > 1 ? { rolls: count, metersPerRoll: each } : {}),
+  };
 }
 
-function parseCount(source: string): { amount: number; unit: BaseUnit } | null {
-  const rolls = source.match(/(\d+)\s*(?:rollos|rollo|unidades|unidad|uni|uds)\b/);
-  if (!rolls) return null;
-  const count = Number(rolls[1]);
-  if (!(count > 0)) return null;
-  return { amount: count, unit: "un" };
+function parsePaperGrid(source: string): PackSize | null {
+  if (!/papel|higien|rollo/.test(source)) return null;
+  const grid = source.match(/(\d+)\s*[x×]\s*(\d+)(?!\s*(?:ml|g|gr|kg|l)\b)/i);
+  if (!grid) return null;
+  const rolls = Number(grid[1]);
+  const each = Number(grid[2]);
+  if (!(rolls >= 2 && rolls <= 48 && each >= 4 && each <= 400)) return null;
+  return { amount: rolls * each, unit: "m", rolls, metersPerRoll: each };
 }
 
-export function parsePackSize(text: string): { amount: number; unit: BaseUnit } | null {
-  const source = text.toLowerCase().replace(/\s+/g, " ");
+function parseCount(source: string): PackSize | null {
+  const rolls = rollCount(source);
+  if (rolls && rolls >= 1) return { amount: rolls, unit: "un", rolls };
+  const bare = source.match(/(\d+)\s*[x×](?!\s*\d)\b/);
+  if (!bare) return null;
+  const count = Number(bare[1]);
+  if (!(count >= 2 && count <= 48)) return null;
+  return { amount: count, unit: "un", rolls: count };
+}
+
+export function parsePackSize(text: string): PackSize | null {
+  const source = text.toLowerCase().replace(/\s+/g, " ").replace(/ud\./g, "ud");
   const length = parseLength(source);
   if (length) return length;
   const multiA = source.match(
@@ -147,6 +208,8 @@ export function parsePackSize(text: string): { amount: number; unit: BaseUnit } 
     const base = toBase(each, multiA[3]);
     if (base && count > 0) return { amount: base.amount * count, unit: base.unit };
   }
+  const grid = parsePaperGrid(source);
+  if (grid) return grid;
   const multiB = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[x×]\s*(\d+(?:[.,]\d+)?)`, "i"),
   );
@@ -163,13 +226,13 @@ export function parsePackSize(text: string): { amount: number; unit: BaseUnit } 
     const base = toBase(quantity, last[2]);
     if (base) return base;
   }
-  return parseCount(source);
+  return parsePaperGrid(source) ?? parseCount(source);
 }
 
 export function unitPriceFromPack(text: string, price: number): UnitPrice | undefined {
   const parsed = parsePackSize(text);
   if (!parsed) return undefined;
-  return pack(parsed.amount, parsed.unit, price) ?? undefined;
+  return pack(parsed, price) ?? undefined;
 }
 
 export function unitPriceFromFactor(
@@ -181,14 +244,48 @@ export function unitPriceFromFactor(
   const factor = Number(String(factorRaw).trim().replace(",", "."));
   const base = toBase(factor, unitRaw.trim());
   if (!base) return undefined;
-  return pack(base.amount, base.unit, price) ?? undefined;
+  return pack(base, price) ?? undefined;
 }
 
 function plausible(unit: UnitPrice | null): UnitPrice | undefined {
   if (!unit) return undefined;
-  if (unit.amount < 0.001 || unit.amount > 100) return undefined;
+  const cap = unit.unit === "m" ? 2000 : 100;
+  if (unit.amount < 0.001 || unit.amount > cap) return undefined;
   if (unit.pricePerUnit <= 0) return undefined;
   return unit;
+}
+
+/**
+ * El nombre a veces trae los metros de un rollo (80 m) y el gramaje el total del paquete (320 m).
+ * Si uno es múltiplo del otro, el total es rollos × metros por rollo.
+ */
+export function combineUnitPrices(
+  fromName: UnitPrice | undefined,
+  fromCatalog: UnitPrice | undefined,
+  price: number,
+): UnitPrice | undefined {
+  if (fromName?.unit === "m" && fromCatalog?.unit === "m") {
+    if (fromCatalog.amount <= 1 && fromName.amount > 1) return fromName;
+    if (
+      fromName.rolls &&
+      fromName.metersPerRoll &&
+      Math.abs(fromName.amount - fromCatalog.amount) / Math.max(fromCatalog.amount, 1) <= 0.05
+    ) {
+      return fromName;
+    }
+    const perRoll = fromName.metersPerRoll ?? (fromName.rolls ? undefined : fromName.amount);
+    if (perRoll && fromCatalog.amount > perRoll * 1.5) {
+      const rolls = Math.round(fromCatalog.amount / perRoll);
+      const total = rolls * perRoll;
+      if (rolls >= 2 && rolls <= 80 && Math.abs(total - fromCatalog.amount) / fromCatalog.amount <= 0.05) {
+        return pack({ amount: total, unit: "m", rolls, metersPerRoll: perRoll }, price) ?? fromName;
+      }
+    }
+    if (fromName.rolls) return fromName;
+    return fromCatalog.amount >= fromName.amount ? fromCatalog : fromName;
+  }
+  if (fromName?.rolls && fromName.metersPerRoll) return fromName;
+  return fromCatalog || fromName;
 }
 
 /**
@@ -231,5 +328,5 @@ export function unitPriceFromFormat(
   else return undefined;
   const base = toBase(quantity, unit);
   if (!base) return undefined;
-  return pack(base.amount, base.unit, price) ?? undefined;
+  return pack(base, price) ?? undefined;
 }
