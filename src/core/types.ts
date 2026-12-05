@@ -21,17 +21,22 @@ export interface Promo {
 
 export type BaseUnit = "kg" | "l" | "un" | "m";
 
+export type SpecConfidence = "verified" | "inferred" | "unknown";
+
 export interface UnitPrice {
   amount: number;
   unit: BaseUnit;
   pricePerUnit: number;
   label: string;
-  /** Rollos del paquete, cuando el nombre los dice. */
+  /** Rollos del paquete, cuando el nombre o la ficha los dicen. */
   rolls?: number;
   /** Metros de cada rollo, antes de multiplicar por la cantidad. */
   metersPerRoll?: number;
   /** Precio del paquete dividido por la cantidad de rollos. */
   pricePerRoll?: number;
+  confidence?: SpecConfidence;
+  /** De dónde salió el contenido: ficha de la cadena, nombre o el mismo EAN en otra cadena. */
+  specSource?: string;
 }
 
 export interface PriceSource {
@@ -43,8 +48,32 @@ export interface PriceSource {
   listPrice?: number;
   /** commertialOffer.Price o el precio de sucursal de Coto. */
   offerPrice?: number;
-  /** commertialOffer.ListPrice, sin normalizar. */
+  /** commertialOffer.ListPrice, en pesos. Si vino en centavos, ya está dividido. */
   offerListPrice?: number;
+}
+
+export interface PriceBand {
+  lowPrice: number;
+  highPrice: number;
+}
+
+export interface PriceRange {
+  sellingPrice: PriceBand;
+  listPrice: PriceBand;
+}
+
+export interface SpecFact {
+  value: number;
+  confidence: SpecConfidence;
+  specSource: string;
+}
+
+export interface ProductSpecs {
+  meters?: SpecFact;
+  rolls?: SpecFact;
+  metersPerRoll?: SpecFact;
+  kilograms?: SpecFact;
+  liters?: SpecFact;
 }
 
 export interface Product {
@@ -59,8 +88,17 @@ export interface Product {
   price: number;
   listPrice: number;
   currency: "ARS";
-  /** priceRange de VTEX o el precio crudo de la fuente, además del precio ya normalizado. */
+  /** priceRange de VTEX o el precio crudo de la fuente, en pesos. */
   priceSource?: PriceSource;
+  /** Rango de precio de góndola. Si la tienda manda null, se arma con el precio del seller ya normalizado. */
+  priceRange?: PriceRange;
+  /** Atributos de contenido con fuente y confianza. No incluye metros inventados. */
+  specs?: ProductSpecs;
+  /** Ficha plana de la cadena (properties, specificationGroups o campos de Constructor). */
+  specSheet?: Record<string, string>;
+  /** Cómo se encontró este producto cuando la búsqueda original no alcanzó. */
+  matchedVia?: "original" | "variant" | "brand";
+  fallbackQuery?: string;
   available: boolean;
   stock?: number;
   stockReliable: boolean;
@@ -86,6 +124,10 @@ export interface SearchResult {
   postalCode?: string;
   pricingStoreId?: string;
   note?: string;
+  /** original, una variante de acentos o plural, o una marca de la categoría. */
+  matchedVia?: "original" | "variant" | "brand";
+  /** Texto que sí devolvió resultados, cuando no fue la búsqueda original. */
+  fallbackQuery?: string;
 }
 
 export interface LocationOption {

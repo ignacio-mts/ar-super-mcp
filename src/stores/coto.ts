@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
 import { round2, unitPriceFromFormat, unitPriceFromPack } from "../core/money.js";
 import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
+import { resolveSpecs, specSheetFromCoto, unitFromSpecs } from "../core/specs.js";
 import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
 
 const CONSTRUCTOR_KEY = process.env.COTO_CONSTRUCTOR_KEY || "key_r6xzz4IAoTWcipni";
@@ -69,7 +71,11 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const skuId = data.sku_id ? String(data.sku_id) : plu;
   const formatQty = num(data.product_format_quantity);
   const price = round2(shelf);
+  const specSheet = specSheetFromCoto(data);
+  const brand = data.product_brand ? String(data.product_brand) : undefined;
+  const specs = resolveSpecs({ store: "coto", name, brand, ean, sheet: specSheet });
   const unit =
+    unitFromSpecs(specs, price) ||
     unitPriceFromPack(name, price) ||
     unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
   const promos = promosFromCoto(data, price);
@@ -83,7 +89,7 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     id,
     skuId,
     name,
-    brand: data.product_brand ? String(data.product_brand) : undefined,
+    brand,
     ean: ean && ean !== "null" ? ean : undefined,
     url: cotoUrl(data, selectedStore, plu),
     imageUrl: data.image_url ? String(data.image_url) : undefined,
@@ -94,8 +100,14 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
       source: "constructor",
       sellingPrice: price,
       offerPrice: price,
-      ...(Number.isFinite(list) ? { offerListPrice: round2(list) } : {}),
+      ...(Number.isFinite(list) ? { offerListPrice: round2(list), listPrice: round2(Math.max(list, shelf)) } : {}),
     },
+    priceRange: {
+      sellingPrice: { lowPrice: price, highPrice: price },
+      listPrice: { lowPrice: round2(Math.max(list, shelf)), highPrice: round2(Math.max(list, shelf)) },
+    },
+    specs,
+    specSheet,
     available,
     ...(availabilityKnown && !available ? { stock: 0 } : {}),
     stockReliable: availabilityKnown && !available,
@@ -143,20 +155,31 @@ export class CotoStore implements StoreAdapter {
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
     const storeId = padStore(ctx.storeId);
     const limit = clamp(ctx.limit);
-    const url = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(query)}`);
-    url.searchParams.set("key", CONSTRUCTOR_KEY);
-    url.searchParams.set("num_results_per_page", String(limit));
-    const hits = await constructorGet(url);
-    let products = hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
+    const found = await searchWithFallback(query, limit, async (text, count) => {
+      const page = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(text)}`);
+      page.searchParams.set("key", CONSTRUCTOR_KEY);
+      page.searchParams.set("num_results_per_page", String(count));
+      const hits = await constructorGet(page);
+      return hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
+    });
+    let products = found.products;
     if (ctx.sort === "price_asc") products = [...products].sort((a, b) => a.price - b.price);
     if (ctx.sort === "price_desc") products = [...products].sort((a, b) => b.price - a.price);
+    const via =
+      found.matchedVia === "brand"
+        ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
+        : found.matchedVia === "variant"
+          ? ` Sin resultados para "${query}". Se usó "${found.fallbackQuery}".`
+          : "";
     return {
       store: this.id,
       storeName: this.name,
       query,
       products,
       pricingStoreId: storeId,
-      note: `Precios de la sucursal ${storeId}. El carrito online de Coto no se puede llenar sin login.`,
+      matchedVia: found.matchedVia,
+      ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
+      note: `Precios de la sucursal ${storeId}. El carrito online de Coto no se puede llenar sin login.${via}`,
     };
   }
 

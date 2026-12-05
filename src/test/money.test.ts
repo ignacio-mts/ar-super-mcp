@@ -5,6 +5,7 @@ import {
   formatArs,
   normalizePostal,
   normalizeShelfPrices,
+  pesosFromMaybeCents,
   parseMoney,
   parsePackSize,
   unitPriceFromFactor,
@@ -18,6 +19,8 @@ describe("precios y unidades", () => {
     assert.deepEqual(normalizeShelfPrices(2660, 266000), { price: 2660, listPrice: 2660 });
     assert.deepEqual(normalizeShelfPrices(2200, 2200), { price: 2200, listPrice: 2200 });
     assert.deepEqual(normalizeShelfPrices(2000, 300000), { price: 2000, listPrice: 3000 });
+    assert.equal(pesosFromMaybeCents(214050, 2590), 2140.5);
+    assert.deepEqual(normalizeShelfPrices(2590, 214050), { price: 2590, listPrice: 2590 });
   });
 
   it("lee el contenido del nombre", () => {

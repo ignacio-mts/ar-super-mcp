@@ -15,8 +15,9 @@ import {
 } from "../core/cart.js";
 import { formatArs, normalizePostal, round2 } from "../core/money.js";
 import type { Cart, CartItem, StoreAdapter, StoreContext } from "../core/types.js";
+import { lineTokens, resolveProductWithPeers, sameBrandLine } from "../core/specs.js";
 import { compareSearch } from "../stores/compare.js";
-import { SKIPPED_CHAINS } from "../stores/registry.js";
+import { SKIPPED_CHAINS, allStores } from "../stores/registry.js";
 
 const VERSION = "0.1.0";
 
@@ -186,6 +187,66 @@ export function createStoreServer(store: StoreAdapter): McpServer {
         return ok({ product });
       } catch (error) {
         return fail(error instanceof Error ? error.message : "No se pudo leer el producto");
+      }
+    },
+  );
+
+  mcp.registerTool(
+    "get_product_specs",
+    {
+      title: "Ficha de contenido",
+      description:
+        "Resuelve metros, rollos, kilos o litros sin inventar un valor por defecto. Primero usa la ficha de esta cadena, después el mismo EAN en las otras y, si todavía falta, la misma marca y línea. Cada valor trae specSource y confidence (verified, inferred o unknown).",
+      inputSchema: idShape,
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (args) => {
+      try {
+        const ctx = contextFor(store, args);
+        const product = await store.getProduct(args.id, ctx);
+        if (!product) return fail(`No encontré ${args.id} en ${store.name}`);
+        const peers: Array<typeof product> = [];
+        if (product.ean) {
+          for (const other of allStores()) {
+            if (other.id === store.id) continue;
+            try {
+              const peer = await other.getProduct(product.ean, ctx);
+              if (peer && peer.ean === product.ean) peers.push(peer);
+            } catch {
+              // Una cadena caída no bloquea la ficha de las demás.
+            }
+          }
+        }
+        let resolved = resolveProductWithPeers(product, peers, []);
+        if (!resolved.specs?.meters && product.brand) {
+          const token = lineTokens(product.name, product.brand)[0];
+          if (token) {
+            const linePeers: Array<typeof product> = [];
+            for (const other of allStores()) {
+              if (other.id === store.id) continue;
+              try {
+                const found = await other.search(`${product.brand} ${token}`, { ...ctx, limit: 4 });
+                linePeers.push(...found.products.filter((entry) => sameBrandLine(product, entry)));
+              } catch {
+                // Seguimos con las cadenas que respondieron.
+              }
+            }
+            resolved = resolveProductWithPeers(product, peers, linePeers);
+          }
+        }
+        return ok({
+          product: resolved,
+          specs: resolved.specs ?? {},
+          specSheet: resolved.specSheet ?? {},
+          peers: peers.map((peer) => ({
+            store: peer.store,
+            name: peer.name,
+            ean: peer.ean,
+            specs: peer.specs ?? {},
+          })),
+        });
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : "No se pudo leer la ficha");
       }
     },
   );

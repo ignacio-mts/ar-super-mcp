@@ -69,12 +69,27 @@ export function normalizePostal(input?: string): string {
   return match ? match[0] : "1425";
 }
 
+/**
+ * VTEX a veces manda el precio en centavos (214050 para un Fresh de $2590,
+ * que es el neto sin IVA × 100). Solo se divide si el resultado queda
+ * en el mismo orden que el precio de venta.
+ */
+export function pesosFromMaybeCents(value: number, selling: number): number {
+  if (!(value > 0)) return value;
+  if (!(selling > 0)) return round2(value);
+  const ratio = value / selling;
+  if (ratio >= 20 && ratio <= 200) {
+    const pesos = value / 100;
+    const relative = pesos / selling;
+    if (relative >= 0.5 && relative <= 5) return round2(pesos);
+  }
+  return round2(value);
+}
+
 export function normalizeShelfPrices(price: number, listPrice: number): { price: number; listPrice: number } {
   let selling = Number.isFinite(price) ? price : 0;
   let list = Number.isFinite(listPrice) ? listPrice : selling;
-  if (selling > 0 && list >= selling * 50) {
-    list = list / 100;
-  }
+  if (selling > 0) list = pesosFromMaybeCents(list, selling);
   if (!Number.isFinite(list) || list <= 0) list = selling;
   if (list < selling) list = selling;
   return { price: round2(selling), listPrice: round2(list) };

@@ -259,6 +259,78 @@ describe("mapeo de catálogo", () => {
     assert.equal(fromSearch?.unit?.pricePerUnit, 17.5);
   });
 
+  it("Elegante 4u publica rollos y precio por rollo junto con los metros de la ficha", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "4",
+        productName: "Papel Higienico Elegante Blanco Hoja Simple 4u",
+        brand: "Elegante",
+        properties: [
+          { name: "Gramaje factor de conversión", values: ["120"] },
+          { name: "Gramaje de unidad de medida", values: ["M"] },
+        ],
+        items: [
+          {
+            itemId: "4",
+            ean: "7793344904143",
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 2669, ListPrice: 2669, AvailableQuantity: 6, IsAvailable: true } }],
+          },
+        ],
+      },
+      "changomas",
+    );
+    assert.equal(product?.unit?.amount, 120);
+    assert.equal(product?.unit?.rolls, 4);
+    assert.equal(product?.unit?.metersPerRoll, 30);
+    assert.equal(product?.unit?.pricePerRoll, 667.25);
+    assert.equal(product?.specs?.meters?.confidence, "verified");
+    assert.equal(product?.priceRange?.sellingPrice.lowPrice, 2669);
+  });
+
+  it("normaliza el listPrice en centavos de Vea Fresh y completa priceRange nulo", () => {
+    const fresh = mapVtexProduct(
+      {
+        productId: "f",
+        productName: "Papel Higiénico Fresh Hoja Simple 30 Mts x 4 Un Higienol",
+        priceRange: {
+          sellingPrice: { highPrice: 2590, lowPrice: 2590 },
+          listPrice: { highPrice: 214050, lowPrice: 214050 },
+        },
+        items: [
+          {
+            itemId: "f",
+            ean: "7790250054321",
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 2290, ListPrice: 189256, AvailableQuantity: 8, IsAvailable: true } }],
+          },
+        ],
+      },
+      "vea",
+    );
+    assert.equal(fresh?.price, 2590);
+    assert.equal(fresh?.listPrice, 2590);
+    assert.equal(fresh?.priceSource?.listPrice, 2140.5);
+    assert.equal(fresh?.priceSource?.offerListPrice, 1892.56);
+    assert.equal(fresh?.priceRange?.sellingPrice.lowPrice, 2590);
+    assert.equal(fresh?.priceRange?.listPrice.lowPrice, 2140.5);
+    const empty = mapVtexProduct(
+      {
+        productId: "e",
+        productName: "Arroz 1 kg",
+        priceRange: null,
+        items: [
+          {
+            itemId: "e",
+            sellers: [{ sellerId: "1", commertialOffer: { Price: 2500, ListPrice: 2500, AvailableQuantity: 3, IsAvailable: true } }],
+          },
+        ],
+      },
+      "dia",
+    );
+    assert.equal(empty?.priceSource?.source, "commercialOffer");
+    assert.equal(empty?.priceRange?.sellingPrice.lowPrice, 2500);
+    assert.equal(empty?.priceRange?.listPrice.lowPrice, 2500);
+  });
+
   it("un ítem sin stock no se vende, y otro ítem con stock sí", () => {
     const product = mapVtexProduct(
       {

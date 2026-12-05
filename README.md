@@ -148,8 +148,10 @@ El token dura 30 minutos, es de un solo uso y se invalida si cambia el carrito.
 
 ## Precio por unidad y promos
 
-- Se calcula precio por kg, litro, metro o unidad. Si el catálogo no trae la unidad, se lee del nombre: g, kg, ml, l, cc, metros (`mts`, `mt`, `m`) y rollos (`4 un`, `6 u`, `4 ud.`, `4x`, `4x30`). Los metros del paquete son rollos × metros por rollo. `30 m 4 un` y `4x30 m` son 120 m. También se publica `pricePerRoll`. Si el gramaje VTEX trae el total (320 m) y el nombre solo los metros de un rollo (80 m), se usa el total.
-- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El producto trae `priceSource` con ese rango y el `Price` crudo del seller. El `ListPrice` a veces viene ×100: si es al menos 50 veces el de venta, se divide por 100.
+- Se calcula precio por kg, litro, metro o unidad. Los metros salen de la ficha de la cadena, del mismo EAN en otra cadena o de la misma marca y línea. No se inventa un largo por rollo. Si el gramaje dice 120 m y el nombre dice 4 u, el paquete queda en 120 m con 4 rollos y precio por rollo. `get_product_specs` devuelve cada valor con `specSource` y `confidence`.
+- Si una búsqueda genérica no trae nada, se reintenta sin acentos y en singular o plural. Si sigue vacía, se buscan marcas conocidas de esa categoría (papel higiénico, leche, yerba, aceite, arroz, fideos, detergente, jabón en polvo, pañales, café, azúcar, harina) y se deduplica por EAN. `matchedVia` y `fallbackQuery` dicen qué búsqueda respondió.
+- Cada producto trae `priceRange`. Si VTEX lo manda en null, se arma con el precio del seller. Un `listPrice` en centavos (Vea Fresh 214050) se pasa a pesos solo si queda en el mismo orden que el precio de venta.
+- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El producto trae `priceSource` con ese rango ya en pesos y el `Price` del seller.
 - En Coto el stock es `store_availability`. Estar en la lista de precios de una sucursal no alcanza: si la sucursal no está ahí, el producto queda sin stock y no gana el compare. Si además no hay precio sin impuestos, el precio indexado se marca como no confiable.
 - Un "Llevando 2 · 10%Dto" se calcula con la regla de la etiqueta (10% sobre el precio regular). Si el `discountPrice` de Constructor no coincide, no se usa.
 - Si el precio de lista es mayor que el de venta y ninguna promo lo explica, se agrega una promo `precio_rebajado` con el porcentaje.

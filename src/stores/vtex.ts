@@ -1,18 +1,22 @@
 import { httpClient } from "../core/http.js";
+import { searchWithFallback } from "../core/fallback.js";
 import {
   combineUnitPrices,
   fromCents,
   normalizePostal,
   normalizeShelfPrices,
+  pesosFromMaybeCents,
   round2,
   unitPriceFromFactor,
   unitPriceFromGramaje,
   unitPriceFromPack,
 } from "../core/money.js";
+import { resolveSpecs, specSheetFromVtex, unitFromSpecs } from "../core/specs.js";
 import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "../core/promos.js";
 import type {
   Cart,
   LocationOption,
+  PriceRange,
   PriceSource,
   Product,
   RemoteQuote,
@@ -110,6 +114,10 @@ export function mapVtexProduct(
   const images = Array.isArray(item.images) ? (item.images as Record<string, unknown>[]) : [];
   const ean = item.ean ? String(item.ean) : undefined;
   const name = String(raw.productName || item.nameComplete || item.name || "");
+  const brand = raw.brand ? String(raw.brand) : undefined;
+  const specSheet = specSheetFromVtex(raw);
+  const specs = resolveSpecs({ store: storeId, name, brand, ean, sheet: specSheet });
+  const fromSpecs = unitFromSpecs(specs, prices.price);
   const fromName = unitPriceFromPack(name, prices.price);
   const fromGramaje = unitPriceFromGramaje(
     {
@@ -119,7 +127,8 @@ export function mapVtexProduct(
     },
     prices.price,
   );
-  const unit = combineUnitPrices(fromName, fromGramaje, prices.price) || unitPriceFromMeasurement(item, prices.price);
+  const unit =
+    fromSpecs || combineUnitPrices(fromName, fromGramaje, prices.price) || unitPriceFromMeasurement(item, prices.price);
   const promos = withImplicitPromo(
     promosFromVtexProduct(offer, raw.clusterHighlights, prices.price),
     prices.price,
@@ -132,7 +141,7 @@ export function mapVtexProduct(
     id: String(raw.productId || ""),
     skuId: String(item.itemId || ""),
     name,
-    brand: raw.brand ? String(raw.brand) : undefined,
+    brand,
     ean: ean && ean !== "null" ? ean : undefined,
     url: String(raw.link || ""),
     imageUrl: images[0]?.imageUrl ? String(images[0].imageUrl) : undefined,
@@ -140,6 +149,9 @@ export function mapVtexProduct(
     listPrice: prices.listPrice,
     currency: "ARS",
     priceSource: prices.priceSource,
+    priceRange: prices.priceRange,
+    specs,
+    specSheet,
     available,
     ...(stockReliable ? { stock: stockRaw } : {}),
     stockReliable,
@@ -153,38 +165,55 @@ export function mapVtexProduct(
   };
 }
 
-function rangeNumber(raw: Record<string, unknown>, key: "sellingPrice" | "listPrice"): number | undefined {
+function rangeSide(raw: Record<string, unknown>, key: "sellingPrice" | "listPrice"): { low?: number; high?: number } {
   const range = raw.priceRange;
-  if (!range || typeof range !== "object") return undefined;
+  if (!range || typeof range !== "object") return {};
   const side = (range as Record<string, unknown>)[key];
-  if (!side || typeof side !== "object") return undefined;
-  const value = Number((side as Record<string, unknown>).lowPrice);
-  return Number.isFinite(value) && value > 0 ? value : undefined;
+  if (!side || typeof side !== "object") return {};
+  const low = Number((side as Record<string, unknown>).lowPrice);
+  const high = Number((side as Record<string, unknown>).highPrice);
+  return {
+    ...(Number.isFinite(low) && low > 0 ? { low } : {}),
+    ...(Number.isFinite(high) && high > 0 ? { high } : {}),
+  };
 }
 
 /**
  * intelligent-search publica el precio de góndola en priceRange.
  * commertialOffer.Price a veces queda viejo (Jumbo Mañanita: 2899 contra 6100 de góndola).
+ * listPrice a veces llega en centavos (Vea Fresh 214050).
  */
 function resolveShelfPrices(
   raw: Record<string, unknown>,
   offer: Record<string, unknown>,
-): { price: number; listPrice: number; priceSource: PriceSource } {
-  const rangeSell = rangeNumber(raw, "sellingPrice");
-  const rangeList = rangeNumber(raw, "listPrice");
+): { price: number; listPrice: number; priceSource: PriceSource; priceRange: PriceRange } {
+  const sell = rangeSide(raw, "sellingPrice");
+  const listSide = rangeSide(raw, "listPrice");
   const offerPrice = Number(offer.Price);
   const offerListPrice = Number(offer.ListPrice);
-  const price = rangeSell ?? offerPrice;
-  const list = rangeList ?? offerListPrice;
-  const normalized = normalizeShelfPrices(price, list);
+  const sellingRaw = sell.low ?? (Number.isFinite(offerPrice) && offerPrice > 0 ? offerPrice : 0);
+  const listRaw = listSide.low ?? (Number.isFinite(offerListPrice) && offerListPrice > 0 ? offerListPrice : sellingRaw);
+  const normalized = normalizeShelfPrices(sellingRaw, listRaw);
+  const selling = normalized.price;
+  const listInPesos = pesosFromMaybeCents(listRaw, selling || sellingRaw);
+  const offerInPesos = Number.isFinite(offerPrice) && offerPrice > 0 ? round2(offerPrice) : undefined;
+  const offerListAnchor = offerInPesos && offerInPesos > 0 ? offerInPesos : selling;
+  const offerListInPesos =
+    Number.isFinite(offerListPrice) && offerListPrice > 0 ? pesosFromMaybeCents(offerListPrice, offerListAnchor) : undefined;
+  const highSell = sell.high != null ? pesosFromMaybeCents(sell.high, selling || sellingRaw) : selling;
+  const highList = listSide.high != null ? pesosFromMaybeCents(listSide.high, selling || sellingRaw) : listInPesos;
   return {
     ...normalized,
     priceSource: {
-      source: rangeSell != null ? "priceRange" : "commercialOffer",
-      ...(rangeSell != null ? { sellingPrice: rangeSell } : {}),
-      ...(rangeList != null ? { listPrice: rangeList } : {}),
-      ...(Number.isFinite(offerPrice) ? { offerPrice } : {}),
-      ...(Number.isFinite(offerListPrice) ? { offerListPrice } : {}),
+      source: sell.low != null ? "priceRange" : "commercialOffer",
+      ...(selling > 0 ? { sellingPrice: selling } : {}),
+      ...(listInPesos > 0 ? { listPrice: listInPesos } : {}),
+      ...(offerInPesos != null ? { offerPrice: offerInPesos } : {}),
+      ...(offerListInPesos != null ? { offerListPrice: offerListInPesos } : {}),
+    },
+    priceRange: {
+      sellingPrice: { lowPrice: selling, highPrice: round2(highSell || selling) },
+      listPrice: { lowPrice: round2(listInPesos || selling), highPrice: round2(highList || listInPesos || selling) },
     },
   };
 }
@@ -242,16 +271,27 @@ export class VtexStore implements StoreAdapter {
     const postalCode = normalizePostal(ctx.postalCode);
     const limit = clampLimit(ctx.limit);
     const segment = await this.segment(postalCode);
-    const rows = await this.searchPath(query, limit, ctx.sort, segment, ctx.sellerId);
+    const found = await searchWithFallback(query, limit, (text, count) =>
+      this.searchPath(text, count, ctx.sort, segment, ctx.sellerId),
+    );
+    const via =
+      found.matchedVia === "brand"
+        ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
+        : found.matchedVia === "variant"
+          ? ` Sin resultados para "${query}". Se usó "${found.fallbackQuery}".`
+          : "";
     return {
       store: this.id,
       storeName: this.name,
       query,
-      products: rows,
+      products: found.products,
       postalCode,
-      note: segment
-        ? "Precios con la sesión pública de VTEX para ese código postal."
-        : "La sesión por código postal no respondió; los precios son los del canal público por defecto.",
+      matchedVia: found.matchedVia,
+      ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
+      note:
+        (segment
+          ? "Precios con la sesión pública de VTEX para ese código postal."
+          : "La sesión por código postal no respondió; los precios son los del canal público por defecto.") + via,
     };
   }
 

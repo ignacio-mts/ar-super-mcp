@@ -1,4 +1,5 @@
 import { normalizePostal, round2 } from "../core/money.js";
+import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
 
 export interface CompareOffer {
@@ -48,8 +49,13 @@ function packsAgree(offers: CompareOffer[], unit: BaseUnit): boolean {
 }
 
 function offerValue(offer: CompareOffer, unit: BaseUnit | null): number {
+  if (unit === "un" && offer.product.unit?.pricePerRoll) return offer.product.unit.pricePerRoll;
   if (unit && offer.product.unit?.unit === unit) return offer.product.unit.pricePerUnit;
   return offer.product.price;
+}
+
+function everyOfferHasRollPrice(offers: CompareOffer[]): boolean {
+  return offers.length > 0 && offers.every((offer) => (offer.product.unit?.pricePerRoll ?? 0) > 0);
 }
 
 function usablePrice(offer: CompareOffer): boolean {
@@ -106,7 +112,16 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
   for (const group of groups) {
     if (group.ean) {
       const unit = sharedUnit(group.offers);
-      if (unit && !packsAgree(group.offers, unit)) {
+      if (unit && packsAgree(group.offers, unit) && unit !== "un") {
+        group.comparableUnit = unit;
+      } else if (unit === "un" && packsAgree(group.offers, unit)) {
+        group.comparableUnit = "un";
+      } else if (everyOfferHasRollPrice(group.offers)) {
+        group.comparableUnit = "un";
+        group.alerts.push(
+          "Se compara el precio por rollo. No hay metros equivalentes en todas las cadenas, así que no es una comparación metro a metro.",
+        );
+      } else if (unit && !packsAgree(group.offers, unit)) {
         group.comparableUnit = null;
         group.alerts.push("El contenido declarado no coincide entre cadenas; se compara el precio del paquete.");
       } else {
@@ -132,7 +147,7 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
         store: best.store,
         price: best.product.price,
         ...(group.comparableUnit && best.product.unit
-          ? { unitPrice: best.product.unit.pricePerUnit, unit: best.product.unit.unit }
+          ? { unitPrice: offerValue(best, group.comparableUnit), unit: group.comparableUnit }
           : {}),
       };
     }
@@ -172,7 +187,15 @@ export async function compareSearch(
     }),
   );
   await backfillByEan(stores, results, errors, query, { ...ctx, postalCode });
+  enrichComparedProducts(results);
   const groups = groupOffers(results);
+  const fallbackNotes = results
+    .filter((result) => result.matchedVia === "brand" || result.matchedVia === "variant")
+    .map((result) =>
+      result.matchedVia === "brand"
+        ? `${result.storeName}: sin resultados para "${query}". Resultados por marcas (${result.fallbackQuery}).`
+        : `${result.storeName}: sin resultados para "${query}". Se usó "${result.fallbackQuery}".`,
+    );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
   return {
     query,
@@ -181,6 +204,7 @@ export async function compareSearch(
     sameProduct,
     errors,
     notes: [
+      ...fallbackNotes,
       "El emparejamiento es por EAN. Si un EAN aparece en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual, con sin stock si no se puede comprar.",
       "El precio por kg, litro, metro o unidad se usa cuando todas las ofertas del grupo declaran la misma unidad. Si el nombre trae metros, rollos, g, kg, ml, l o cc y el catálogo no trae unidad, se parsea del nombre.",
       "Las promos de cantidad no se acumulan: el precio efectivo es el de la mejor promo sola. Los banners (Hasta N% off, Cyber Monday) y los descuentos de tarjeta no bajan ese precio.",
