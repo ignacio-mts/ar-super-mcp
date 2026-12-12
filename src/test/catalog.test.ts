@@ -158,7 +158,8 @@ describe("mapeo de catálogo", () => {
     assert.equal(product?.stock, 0);
     assert.equal(product?.stockReliable, true);
     assert.equal(product?.priceReliable, false);
-    assert.equal(product?.price, 282.98);
+    assert.equal(product?.price, null);
+    assert.equal(product?.listPrice, null);
     assert.deepEqual(product?.availableStoreIds, []);
   });
 
@@ -388,7 +389,8 @@ describe("mapeo de catálogo", () => {
     });
     assert.equal(unlisted.available, false);
     assert.equal(unlisted.priceReliable, false);
-    assert.equal(unlisted.price, 406.41);
+    assert.equal(unlisted.price, null);
+    assert.equal(unlisted.listPrice, null);
     assert.match(unlisted.alerts?.join(" ") || "", /catálogo viejo/);
   });
 

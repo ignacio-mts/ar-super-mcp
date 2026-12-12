@@ -131,8 +131,8 @@ export interface SearchResult {
   postalCode?: string;
   pricingStoreId?: string;
   note?: string;
-  /** Mínimo y máximo de los precios publicados en esta búsqueda. */
-  priceRange?: SetPriceRange;
+  /** Mínimo y máximo de los precios con stock. null si no hay ninguno. */
+  priceRange?: SetPriceRange | null;
   /** original, una variante de acentos o plural, o una marca de la categoría. */
   matchedVia?: "original" | "variant" | "brand";
   /** Texto que sí devolvió resultados, cuando no fue la búsqueda original. */

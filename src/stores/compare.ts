@@ -17,8 +17,8 @@ export interface CompareGroup {
   offers: CompareOffer[];
   comparableUnit: BaseUnit | null;
   alerts: string[];
-  /** Mínimo y máximo de los precios de góndola del grupo. */
-  priceRange?: SetPriceRange;
+  /** Mínimo y máximo de los precios con stock. null si nadie tiene stock. */
+  priceRange?: SetPriceRange | null;
   cheapest?: {
     store: string;
     price: number;
@@ -206,7 +206,9 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       .slice()
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     const best = ranked[0];
-    group.priceRange = priceSpan(group.offers.map((offer) => offer.product.price));
+    group.priceRange = priceSpan(
+      group.offers.map((offer) => (offer.product.available ? offer.product.price : null)),
+    );
     if (best && best.product.price != null) {
       group.cheapest = {
         store: best.store,
@@ -238,7 +240,7 @@ export async function compareSearch(
   sameProduct: CompareGroup[];
   errors: Array<{ store: string; message: string }>;
   notes: string[];
-  priceRange?: SetPriceRange;
+  priceRange: SetPriceRange | null;
 }> {
   const postalCode = normalizePostal(ctx.postalCode);
   const results: SearchResult[] = [];
@@ -263,14 +265,16 @@ export async function compareSearch(
         : `${result.storeName}: sin resultados para "${query}". Se usó "${result.fallbackQuery}".`,
     );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
-  const priceRange = priceSpan(groups.flatMap((group) => group.offers.map((offer) => offer.product.price)));
+  const priceRange = priceSpan(
+    groups.flatMap((group) => group.offers.map((offer) => (offer.product.available ? offer.product.price : null))),
+  );
   return {
     query,
     postalCode,
     groups,
     sameProduct,
     errors,
-    ...(priceRange ? { priceRange } : {}),
+    priceRange,
     notes: [
       ...fallbackNotes,
       "El emparejamiento es por EAN. Si un EAN aparece en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual, con sin stock si no se puede comprar.",

@@ -96,7 +96,7 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     alerts.push("Precio indexado sin confirmar: no hay precio sin impuestos ni stock en la sucursal.");
   }
   if (sane.alert) alerts.push(sane.alert);
-  const published = publishPrice(price);
+  const published = available ? publishPrice(price) : null;
   return {
     store: "coto",
     id,
@@ -127,7 +127,7 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     priceReliable,
     unit,
     promos,
-    bestEffectivePrice: bestEffectivePrice(price, promos),
+    ...(published != null ? { bestEffectivePrice: bestEffectivePrice(price, promos) } : {}),
     ...(alerts.length ? { alerts } : {}),
     pricingStoreId: selectedStore,
     availableStoreIds: availableIds.slice(0, 40),
@@ -189,7 +189,7 @@ export class CotoStore implements StoreAdapter {
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(products.map((product) => product.price)),
+      priceRange: priceSpan(products.map((product) => (product.available ? product.price : null))),
       pricingStoreId: storeId,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

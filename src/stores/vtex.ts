@@ -143,7 +143,7 @@ export function mapVtexProduct(
   if (!available && prices.price > 0 && prices.price < 100 && household) {
     alerts.push(`El catálogo sin stock trae $${prices.price}, un precio que no cierra para este producto. No se publica.`);
   }
-  const published = !available && prices.price > 0 && prices.price < 100 && household ? null : shelf;
+  const published = available ? shelf : null;
   return {
     store: storeId,
     id: String(raw.productId || ""),
@@ -163,12 +163,12 @@ export function mapVtexProduct(
     available,
     ...(stockReliable ? { stock: stockRaw } : {}),
     stockReliable,
-    priceReliable: prices.price > 0,
+    priceReliable: available && prices.price > 0,
     sellerId: seller.sellerId ? String(seller.sellerId) : undefined,
     sellerName: seller.sellerName ? String(seller.sellerName) : undefined,
     unit,
     promos,
-    bestEffectivePrice: bestEffectivePrice(prices.price, promos),
+    ...(published != null ? { bestEffectivePrice: bestEffectivePrice(published, promos) } : {}),
     ...(alerts.length ? { alerts } : {}),
   };
 }
@@ -237,6 +237,8 @@ export function unlistedCatalogProduct(product: Product): Product {
   return {
     ...product,
     available: false,
+    price: null,
+    listPrice: null,
     stock: 0,
     stockReliable: true,
     priceReliable: false,
@@ -295,7 +297,7 @@ export class VtexStore implements StoreAdapter {
       storeName: this.name,
       query,
       products: found.products,
-    priceRange: priceSpan(found.products.map((product) => product.price)),
+    priceRange: priceSpan(found.products.map((product) => (product.available ? product.price : null))),
       postalCode,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

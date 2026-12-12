@@ -125,9 +125,9 @@ export function publishPrice(price: number): number | null {
   return round2(price);
 }
 
-export function priceSpan(prices: Array<number | null | undefined>): { minPrice: number; maxPrice: number } | undefined {
+export function priceSpan(prices: Array<number | null | undefined>): { minPrice: number; maxPrice: number } | null {
   const nums = prices.filter((price): price is number => price != null && price > 0);
-  if (!nums.length) return undefined;
+  if (!nums.length) return null;
   return { minPrice: round2(Math.min(...nums)), maxPrice: round2(Math.max(...nums)) };
 }
 

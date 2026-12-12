@@ -4,9 +4,14 @@ export interface CategoryBrands {
   id: string;
   /** Frases normalizadas que disparan el mapa. */
   queries: string[];
-  /** El resultado de buscar la marca tiene que mencionar alguna de estas. */
+  /** El resultado tiene que mencionar estas palabras. Con matchAll, todas. */
   hints: string[];
   brands: string[];
+  matchAll?: boolean;
+  /** Aunque cumpla las hints, estos textos no son de la categoría. */
+  exclude?: string[];
+  /** Otras frases antes de buscar por marca. No se pluraliza a ciegas. */
+  alternatives?: string[];
 }
 
 export const CATEGORY_BRANDS: CategoryBrands[] = [
@@ -81,6 +86,15 @@ export const CATEGORY_BRANDS: CategoryBrands[] = [
     queries: ["harina", "harinas"],
     hints: ["harina"],
     brands: ["Pureza", "Favorita", "Cañuelas", "Blancaflor"],
+  },
+  {
+    id: "rollo de cocina",
+    queries: ["rollo de cocina", "rollo cocina", "rollos de cocina", "rollos cocina"],
+    hints: ["rollo", "cocina"],
+    matchAll: true,
+    exclude: ["servillet"],
+    alternatives: ["rollo de cocina", "rollos de cocina", "rollo cocina", "rollos cocina"],
+    brands: ["Elegante", "Elite", "Sussex", "Felpita"],
   },
 ];
 
@@ -171,7 +185,11 @@ export function categoryFor(query: string): CategoryBrands | undefined {
 
 export function productMatchesCategory(product: Product, category: CategoryBrands): boolean {
   const blob = normalizeQuery(`${product.name} ${product.brand || ""}`);
-  return category.hints.some((hint) => blob.includes(normalizeQuery(hint)));
+  if (category.exclude?.some((hint) => blob.includes(normalizeQuery(hint)))) return false;
+  const hints = category.hints.map((hint) => normalizeQuery(hint)).filter(Boolean);
+  if (!hints.length) return true;
+  if (category.matchAll) return hints.every((hint) => blob.includes(hint));
+  return hints.some((hint) => blob.includes(hint));
 }
 
 function dedupeKey(product: Product): string {
@@ -199,13 +217,27 @@ export async function searchWithFallback(
   }
 
   const category = categoryFor(query);
+  if (category?.alternatives?.length) {
+    for (const alt of category.alternatives) {
+      if (normalizeQuery(alt) === normalizeQuery(query)) continue;
+      const rows = (await run(alt, limit)).filter(
+        (product) => relevantToQuery(product, query) && productMatchesCategory(product, category),
+      );
+      if (!rows.length) continue;
+      return {
+        products: rows.slice(0, limit).map((product) => ({ ...product, matchedVia: "variant" as const, fallbackQuery: alt })),
+        matchedVia: "variant",
+        fallbackQuery: alt,
+      };
+    }
+  }
   if (!category) return { products: [], matchedVia: "original" };
   const buckets: Product[][] = [];
   const used: string[] = [];
   for (const brand of category.brands) {
-    const rows = await run(brand, Math.max(limit, 8));
+    const rows = await run(brand, Math.max(limit, 24));
     const relevant = rows
-      .filter((product) => productMatchesCategory(product, category))
+      .filter((product) => productMatchesCategory(product, category) && relevantToQuery(product, query))
       .map((product) => ({ ...product, matchedVia: "brand" as const, fallbackQuery: brand }));
     if (!relevant.length) continue;
     used.push(brand);

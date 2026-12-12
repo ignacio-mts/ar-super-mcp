@@ -169,7 +169,7 @@ function factsFrom(candidate: SpecCandidate): LooseFact[] {
     }
   }
   if (!parsed) return facts;
-  if (parsed.rolls && parsed.rolls >= 2) {
+  if (parsed.rolls && parsed.rolls >= 1 && parsed.rolls <= 80) {
     facts.push({ attribute: "rolls", value: parsed.rolls, confidence: "inferred", specSource: `${candidate.store}:nombre` });
   }
   if (parsed.metersPerRoll) {
@@ -317,13 +317,16 @@ export function unitFromSpecs(specs: ProductSpecs, price: number): UnitPrice | u
       specSource: specs.meters.specSource,
     };
   }
-  if (specs.rolls && specs.rolls.value >= 2) {
-    const unit = unitPriceFromPack(`${specs.rolls.value} unidades`, price);
-    if (!unit) return undefined;
+  if (specs.rolls && specs.rolls.value >= 1 && specs.rolls.value <= 80) {
     const rolls = specs.rolls.value;
+    const unit = unitPriceFromPack(rolls === 1 ? "1 unidad" : `${rolls} unidades`, price);
+    if (!unit) return undefined;
     return {
       ...unit,
+      amount: rolls,
+      unit: "un",
       rolls,
+      pricePerUnit: Math.round((price / rolls) * 100) / 100,
       pricePerRoll: Math.round((price / rolls) * 100) / 100,
       confidence: specs.rolls.confidence,
       specSource: specs.rolls.specSource,
