@@ -13,11 +13,11 @@ import {
   savePrefs,
   withLock,
 } from "../core/cart.js";
-import { formatArs, normalizePostal, round2 } from "../core/money.js";
-import type { Cart, CartItem, StoreAdapter, StoreContext } from "../core/types.js";
-import { lineTokens, resolveProductWithPeers, sameBrandLine } from "../core/specs.js";
+import { StoreRequestError } from "../core/http.js";
+import { normalizePostal } from "../core/money.js";
+import type { Cart, StoreAdapter, StoreContext } from "../core/types.js";
 import { compareSearch } from "../stores/compare.js";
-import { SKIPPED_CHAINS, allStores } from "../stores/registry.js";
+import { SKIPPED_CHAINS } from "../stores/registry.js";
 
 const VERSION = "0.1.0";
 
@@ -45,10 +45,19 @@ function ok(data: Record<string, unknown>) {
   };
 }
 
-function fail(message: string) {
+function fail(error: unknown, storeId?: string, code = "site_failed") {
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : "No se pudo completar";
+  const body: Record<string, unknown> = {
+    error: true,
+    code,
+    message,
+    ...(storeId ? { store: storeId } : {}),
+    ...(error instanceof StoreRequestError ? { status: error.status, url: error.url } : {}),
+  };
   return {
     isError: true,
-    content: [{ type: "text" as const, text: message }],
+    content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }],
+    structuredContent: body,
   };
 }
 
@@ -75,19 +84,6 @@ function applyContext(cart: Cart, ctx: StoreContext): Cart {
   return cart;
 }
 
-function repriceUnit(item: CartItem): void {
-  if (!item.unit || item.unit.amount <= 0) return;
-  const pricePerUnit = round2(item.price / item.unit.amount);
-  const amountLabel = Number.isInteger(item.unit.amount)
-    ? String(item.unit.amount)
-    : String(item.unit.amount).replace(".", ",");
-  item.unit = {
-    ...item.unit,
-    pricePerUnit,
-    label: `${formatArs(pricePerUnit)}/${item.unit.unit} (${amountLabel} ${item.unit.unit})`,
-  };
-}
-
 async function sync(store: StoreAdapter, cart: Cart): Promise<Cart> {
   if (!store.quoteCart) {
     cart.remote = {
@@ -109,9 +105,8 @@ async function sync(store: StoreAdapter, cart: Cart): Promise<Cart> {
       const remote = quote.items.find((entry) => entry.skuId === item.skuId);
       if (!remote) continue;
       item.price = remote.price;
-      item.listPrice = Math.max(remote.listPrice, remote.price);
+      item.listPrice = remote.listPrice;
       item.available = remote.available;
-      repriceUnit(item);
     }
   }
   return cart;
@@ -145,8 +140,9 @@ export function createStoreServer(store: StoreAdapter): McpServer {
     { name: `ar-super-${store.id}`, version: VERSION },
     {
       instructions: [
-        `Asistente de compras para ${store.name}.`,
-        "Buscá productos, compará precio de lista contra promo y armá un carrito.",
+        `Adaptador de ${store.name}. Los campos de precio, stock, promo, EAN y raw salen del sitio.`,
+        "sizeFromName (source name) es un parseo del nombre y no está verificado. derivedUnitPrice es precio dividido por ese tamaño. unitPrice (source site) es un precio por unidad que el sitio publicó.",
+        "Si hace falta decidir si dos productos son comparables o si un precio es un outlier, hacelo vos: este servidor no lo hace.",
         "Nunca llames checkout_confirm sin mostrarle el resumen de checkout_prepare a la persona y recibir un sí explícito.",
         "checkout_confirm no paga ni envía el pedido: devuelve el link para terminar en el sitio.",
         store.limitations,
@@ -158,7 +154,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
     "search_products",
     {
       title: "Buscar productos",
-      description: `Busca productos en ${store.name} con precio, promo, EAN y precio por kg, litro, metro o unidad cuando se puede calcular.`,
+      description: `Busca en ${store.name} y devuelve lo que responde el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. raw trae gramaje, measurementUnit, unitMultiplier, PrecioPorUnd o product_format sin interpretar. sizeFromName (source name) es el primer tamaño del nombre, con count si hay un conteo, y no está verificado. derivedUnitPrice (source derived) es price / ese tamaño. unitPrice (source site) solo aparece si el sitio publica un precio por unidad. No filtra por relevancia ni marca outliers. Si el sitio falla, el error es estructurado y no una lista vacía.`,
       inputSchema: searchShape,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -167,7 +163,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
         const result = await store.search(args.query, contextFor(store, args));
         return ok({ ...result, limitations: store.limitations });
       } catch (error) {
-        return fail(error instanceof Error ? error.message : "No se pudo buscar");
+        return fail(error, store.id);
       }
     },
   );
@@ -176,77 +172,18 @@ export function createStoreServer(store: StoreAdapter): McpServer {
     "get_product",
     {
       title: "Detalle de producto",
-      description: "Trae un producto por id de la tienda, SKU o EAN.",
+      description:
+        "Trae un producto por id de la tienda, SKU o EAN, con los mismos campos crudos que la búsqueda. Si no está, el error es not_found. Si el sitio no responde, el error es site_failed.",
       inputSchema: idShape,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args) => {
       try {
         const product = await store.getProduct(args.id, contextFor(store, args));
-        if (!product) return fail(`No encontré ${args.id} en ${store.name}`);
+        if (!product) return fail(`No encontré ${args.id} en ${store.name}`, store.id, "not_found");
         return ok({ product });
       } catch (error) {
-        return fail(error instanceof Error ? error.message : "No se pudo leer el producto");
-      }
-    },
-  );
-
-  mcp.registerTool(
-    "get_product_specs",
-    {
-      title: "Ficha de contenido",
-      description:
-        "Resuelve metros, rollos, kilos o litros sin inventar un valor por defecto. Primero usa la ficha de esta cadena, después el mismo EAN en las otras y, si todavía falta, la misma marca y línea. Cada valor trae specSource y confidence (verified, inferred o unknown).",
-      inputSchema: idShape,
-      annotations: { readOnlyHint: true, openWorldHint: true },
-    },
-    async (args) => {
-      try {
-        const ctx = contextFor(store, args);
-        const product = await store.getProduct(args.id, ctx);
-        if (!product) return fail(`No encontré ${args.id} en ${store.name}`);
-        const peers: Array<typeof product> = [];
-        if (product.ean) {
-          for (const other of allStores()) {
-            if (other.id === store.id) continue;
-            try {
-              const peer = await other.getProduct(product.ean, ctx);
-              if (peer && peer.ean === product.ean) peers.push(peer);
-            } catch {
-              // Una cadena caída no bloquea la ficha de las demás.
-            }
-          }
-        }
-        let resolved = resolveProductWithPeers(product, peers, []);
-        if (!resolved.specs?.meters && product.brand) {
-          const token = lineTokens(product.name, product.brand)[0];
-          if (token) {
-            const linePeers: Array<typeof product> = [];
-            for (const other of allStores()) {
-              if (other.id === store.id) continue;
-              try {
-                const found = await other.search(`${product.brand} ${token}`, { ...ctx, limit: 4 });
-                linePeers.push(...found.products.filter((entry) => sameBrandLine(product, entry)));
-              } catch {
-                // Seguimos con las cadenas que respondieron.
-              }
-            }
-            resolved = resolveProductWithPeers(product, peers, linePeers);
-          }
-        }
-        return ok({
-          product: resolved,
-          specs: resolved.specs ?? {},
-          specSheet: resolved.specSheet ?? {},
-          peers: peers.map((peer) => ({
-            store: peer.store,
-            name: peer.name,
-            ean: peer.ean,
-            specs: peer.specs ?? {},
-          })),
-        });
-      } catch (error) {
-        return fail(error instanceof Error ? error.message : "No se pudo leer la ficha");
+        return fail(error, store.id);
       }
     },
   );
@@ -267,7 +204,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
         const locations = await store.listLocations(contextFor(store, args));
         return ok({ store: store.id, locations });
       } catch (error) {
-        return fail(error instanceof Error ? error.message : "No se pudieron listar las zonas");
+        return fail(error, store.id);
       }
     },
   );
@@ -312,7 +249,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
         return await withLock(store.id, async () => {
           const ctx = contextFor(store, args);
           const product = await store.getProduct(args.product_id, ctx);
-          if (!product) return fail(`No encontré ${args.product_id} en ${store.name}`);
+          if (!product) return fail(`No encontré ${args.product_id} en ${store.name}`, store.id, "not_found");
           const cart = applyContext(loadCart(store.id), ctx);
           const quantity = args.quantity ?? 1;
           const existing = cart.items.find((item) => item.skuId === product.skuId);
@@ -323,7 +260,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
           return ok(cartPayload(store, cart));
         });
       } catch (error) {
-        return fail(error instanceof Error ? error.message : "No se pudo agregar");
+        return fail(error, store.id);
       }
     },
   );
@@ -482,7 +419,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     { name: "ar-super-compare", version: VERSION },
     {
       instructions:
-        "Compara precios entre supermercados de Buenos Aires. Empareja por EAN, completa por código de barras y, si se puede, compara por kg, litro, metro o unidad. No arma pedidos.",
+        "Reparte la búsqueda en las siete cadenas y agrupa solo por EAN exacto. No completa por código de barras, no infiere tamaños entre cadenas y no marca outliers. La comparabilidad la decide quien llama. No arma pedidos.",
     },
   );
 
@@ -491,7 +428,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     {
       title: "Comparar cadenas",
       description:
-        "Busca el mismo texto en todas las cadenas, agrupa por EAN y completa las cadenas donde ese EAN no entró en el top. Devuelve precio de lista, precio de góndola, promos, precio efectivo y precio por kg, litro, metro o unidad.",
+        "Busca el mismo texto en todas las cadenas. chains trae el resultado crudo de cada una, o un error estructurado si esa cadena no respondió. groups junta ofertas con el mismo EAN, carácter por carácter, y priceRange es el mínimo y el máximo del precio de góndola de ese EAN. No hay grupos difusos ni precios por unidad inferidos.",
       inputSchema: {
         query: z.string().min(1),
         limit_per_store: z.number().int().min(1).max(10).optional(),

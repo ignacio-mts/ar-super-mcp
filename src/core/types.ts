@@ -21,65 +21,65 @@ export interface Promo {
 
 export type BaseUnit = "kg" | "l" | "un" | "m";
 
-export type SpecConfidence = "verified" | "inferred" | "unknown";
-
-export interface UnitPrice {
-  amount: number;
-  unit: BaseUnit;
-  pricePerUnit: number;
-  label: string;
-  /** Rollos del paquete, cuando el nombre o la ficha los dicen. */
-  rolls?: number;
-  /** Metros de cada rollo, antes de multiplicar por la cantidad. */
-  metersPerRoll?: number;
-  /** Precio del paquete dividido por la cantidad de rollos. */
-  pricePerRoll?: number;
-  confidence?: SpecConfidence;
-  /** De dónde salió el contenido: ficha de la cadena, nombre o el mismo EAN en otra cadena. */
-  specSource?: string;
-}
-
+/** De dónde salió el número que publicamos en `price` y `listPrice`. Es el valor del payload, sin convertir. */
 export interface PriceSource {
-  /** De dónde salió el precio de góndola que se publica en `price`. */
   source: "priceRange" | "commercialOffer" | "constructor";
-  /** Mínimo de priceRange.sellingPrice, cuando la tienda lo manda. */
+  /** Número publicado en `price`. En VTEX es priceRange.sellingPrice.lowPrice o commertialOffer.Price. */
   sellingPrice?: number;
-  /** Mínimo de priceRange.listPrice, sin normalizar. */
+  /** Número publicado en `listPrice`. */
   listPrice?: number;
-  /** commertialOffer.Price o el precio de sucursal de Coto. */
+  /** commertialOffer.Price, tal cual. */
   offerPrice?: number;
-  /** commertialOffer.ListPrice, en pesos. Si vino en centavos, ya está dividido. */
+  /** commertialOffer.ListPrice, tal cual. A veces viene en centavos: no lo reescribimos. */
   offerListPrice?: number;
+  highSellingPrice?: number;
+  highListPrice?: number;
 }
 
-export interface PriceBand {
-  lowPrice: number;
-  highPrice: number;
-}
-
-export interface PriceRange {
-  sellingPrice: PriceBand;
-  listPrice: PriceBand;
-}
-
-/** Mínimo y máximo de un conjunto de precios de góndola. */
+/** Mínimo y máximo de precios de góndola ya publicados. No sale de un tamaño inferido. */
 export interface SetPriceRange {
   minPrice: number;
   maxPrice: number;
 }
 
-export interface SpecFact {
-  value: number;
-  confidence: SpecConfidence;
-  specSource: string;
+/**
+ * Tamaño y unidad tal como los manda el sitio.
+ * No está normalizado: gramaje, measurementUnit y PrecioPorUnd se copian.
+ */
+export interface SiteRaw {
+  gramaje?: Record<string, string>;
+  measurementUnit?: string;
+  unitMultiplier?: number;
+  precioPorUnd?: string;
+  productFormat?: string;
+  productFormatQuantity?: number;
+  /** Campo formatPrice de Coto, sin interpretarlo como $/kg. */
+  formatPrice?: number;
+  specs?: Record<string, string>;
 }
 
-export interface ProductSpecs {
-  meters?: SpecFact;
-  rolls?: SpecFact;
-  metersPerRoll?: SpecFact;
-  kilograms?: SpecFact;
-  liters?: SpecFact;
+/** Un tamaño leído del nombre. Nunca está verificado. */
+export interface NameSize {
+  amount: number;
+  unit: BaseUnit;
+  /** Unidades del pack, si el nombre las dice aparte del peso o el volumen. */
+  count?: number;
+  source: "name";
+}
+
+/** Precio por unidad que el sitio publica (PrecioPorUnd o un "$/kg" explícito). */
+export interface SiteUnitPrice {
+  amount: number;
+  /** Texto de la unidad, como lo escribió el sitio. */
+  unit: string;
+  source: "site";
+}
+
+/** price / sizeFromName.amount. No es un dato del sitio. */
+export interface DerivedUnitPrice {
+  pricePerUnit: number;
+  unit: BaseUnit;
+  source: "derived";
 }
 
 export interface Product {
@@ -91,38 +91,23 @@ export interface Product {
   ean?: string;
   url: string;
   imageUrl?: string;
-  /** null cuando no hay precio de góndola (sin stock y el catálogo manda 0). */
+  /** null cuando el payload no trae un precio de góndola mayor a cero. */
   price: number | null;
   listPrice: number | null;
   currency: "ARS";
-  /** priceRange de VTEX o el precio crudo de la fuente, en pesos. */
+  /** El número crudo del campo que usamos como precio. */
   priceSource?: PriceSource;
-  /** Rango de precio de góndola. Si la tienda manda null, se arma con el precio del seller ya normalizado. */
-  priceRange?: PriceRange;
-  /** Atributos de contenido con fuente y confianza. No incluye metros inventados. */
-  specs?: ProductSpecs;
-  /** Ficha plana de la cadena (properties, specificationGroups o campos de Constructor). */
-  specSheet?: Record<string, string>;
-  /** Categorías de la tienda, cuando las publica. */
-  categories?: string[];
-  /** true cuando el producto no es de la categoría que se buscó. */
-  unrelated?: boolean;
-  /** El precio por unidad comparable se aleja de la mediana. No cambia el precio publicado. */
-  outlier?: boolean;
-  /** Cómo se encontró este producto cuando la búsqueda original no alcanzó. */
-  matchedVia?: "original" | "variant" | "brand";
-  fallbackQuery?: string;
+  /** Tamaño, unidad y precios por unidad que manda el sitio, sin interpretar. */
+  raw?: SiteRaw;
+  sizeFromName?: NameSize;
+  unitPrice?: SiteUnitPrice;
+  derivedUnitPrice?: DerivedUnitPrice;
   available: boolean;
   stock?: number;
+  /** false cuando el stock es un tope del seller (99999), no la góndola. */
   stockReliable: boolean;
-  /** false cuando el precio indexado no es un precio de góndola vigente. */
-  priceReliable?: boolean;
-  /** Mejor precio unitario aplicando como mucho una promo que afecta el precio. */
-  bestEffectivePrice?: number;
-  alerts?: string[];
   sellerId?: string;
   sellerName?: string;
-  unit?: UnitPrice;
   promos: Promo[];
   pricingStoreId?: string;
   availableStoreIds?: string[];
@@ -137,12 +122,8 @@ export interface SearchResult {
   postalCode?: string;
   pricingStoreId?: string;
   note?: string;
-  /** Mínimo y máximo de los precios con stock. null si no hay ninguno. */
+  /** Mínimo y máximo de los `price` publicados en este resultado. null si no hay ninguno. */
   priceRange?: SetPriceRange | null;
-  /** original, una variante de acentos o plural, o una marca de la categoría. */
-  matchedVia?: "original" | "variant" | "brand";
-  /** Texto que sí devolvió resultados, cuando no fue la búsqueda original. */
-  fallbackQuery?: string;
 }
 
 export interface LocationOption {
@@ -176,7 +157,6 @@ export interface CartItem {
   url: string;
   imageUrl?: string;
   promos: Promo[];
-  unit?: UnitPrice;
   available: boolean;
 }
 

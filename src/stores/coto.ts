@@ -1,25 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyQueryRelevance, markUnitPriceOutliers, normalizeQuery, priceUnlessUnrelated, searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
-import {
-  detachedMassCount,
-  isPlaceholderMeasure,
-  nameSaysApproximate,
-  parsePackSize,
-  priceSpan,
-  publishPrice,
-  round2,
-  sanePackUnit,
-  unitPriceFromFormat,
-  unitPriceFromPack,
-  unitPricePerKilo,
-} from "../core/money.js";
-import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
-import { equalsPackTotal, preferExplicitName } from "../core/offer-unit.js";
-import { resolveSpecs, specSheetFromCoto, unitFromSpecs } from "../core/specs.js";
-import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
+import { priceSpan, publishPrice, round2 } from "../core/money.js";
+import { nameSizeFields } from "../core/name-size.js";
+import { promosFromCoto } from "../core/promos.js";
+import type { LocationOption, PriceSource, Product, SearchResult, SiteRaw, StoreAdapter, StoreContext } from "../core/types.js";
 
 // Clave pública del frontend de coto.com.ar (Constructor.io). Viaja en claro en el sitio. No es una credencial.
 const CONSTRUCTOR_KEY = process.env.COTO_CONSTRUCTOR_KEY || "key_r6xzz4IAoTWcipni";
@@ -50,7 +36,7 @@ function loadBranches(): CotoBranch[] {
   return [];
 }
 
-function padStore(storeId: string | undefined): string {
+export function padStore(storeId: string | undefined): string {
   const digits = String(storeId || DEFAULT_STORE).replace(/\D/g, "") || DEFAULT_STORE;
   return digits.padStart(3, "0");
 }
@@ -61,132 +47,79 @@ function num(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+/** Precio de la sucursal pedida. No se reemplaza por otra sucursal si esa no está. */
+export function readCotoShelf(
+  data: Record<string, unknown>,
+  storeId: string,
+): { price: number | null; listPrice: number | null; priceSource?: PriceSource } {
+  const prices = Array.isArray(data.price) ? (data.price as Record<string, unknown>[]) : [];
+  const selected = prices.find((price) => padStore(String(price.store || "")) === padStore(storeId));
+  const shelf = selected ? num(selected.listPrice) : undefined;
+  const list = num(data.product_list_price);
+  const selling = shelf != null ? round2(shelf) : undefined;
+  const listed = list != null ? round2(list) : undefined;
+  if (selling == null && listed == null) return { price: null, listPrice: null };
+  return {
+    price: publishPrice(selling ?? 0),
+    listPrice: publishPrice(listed ?? selling ?? 0),
+    priceSource: {
+      source: "constructor",
+      ...(selling != null && selling > 0 ? { sellingPrice: selling, offerPrice: selling } : {}),
+      ...(listed != null && listed > 0 ? { listPrice: listed, offerListPrice: listed } : {}),
+    },
+  };
+}
+
+function cotoRaw(data: Record<string, unknown>, selected: Record<string, unknown> | undefined): SiteRaw {
+  const raw: SiteRaw = {};
+  if (data.product_format) raw.productFormat = String(data.product_format);
+  const quantity = num(data.product_format_quantity);
+  if (quantity != null) raw.productFormatQuantity = quantity;
+  const formatPrice = selected ? num(selected.formatPrice) : undefined;
+  if (formatPrice != null) raw.formatPrice = round2(formatPrice);
+  return raw;
+}
+
 export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const data = hit.data || {};
   const name = String(hit.value || data.sku_display_name || data.sku_description || "");
   if (!name) return null;
   const prices = Array.isArray(data.price) ? (data.price as Record<string, unknown>[]) : [];
-  const selected =
-    prices.find((price) => padStore(String(price.store || "")) === padStore(storeId)) ||
-    prices.find((price) => padStore(String(price.store || "")) === "200") ||
-    prices[0];
-  const shelf = num(selected?.listPrice) ?? num(data.product_list_price) ?? 0;
-  const list = num(data.product_list_price) ?? shelf;
+  const selected = prices.find((price) => padStore(String(price.store || "")) === padStore(storeId));
+  const shelf = readCotoShelf(data, storeId);
   const availabilityRaw = data.store_availability;
   const availabilityKnown = Array.isArray(availabilityRaw);
   const availableIds = availabilityKnown ? availabilityRaw.map((id) => padStore(String(id))) : [];
   const selectedStore = padStore(storeId);
-  const available = availabilityKnown ? availableIds.includes(selectedStore) : shelf > 0;
-  const tax = num(selected?.priceWithoutTax);
-  const priceReliable = available || (tax != null && tax > 0);
+  const available = availabilityKnown ? availableIds.includes(selectedStore) : (shelf.price ?? 0) > 0;
   const ean = data.product_main_ean ? String(data.product_main_ean) : undefined;
   const plu = data.sku_plu != null ? String(data.sku_plu) : "";
   const id = data.id ? String(data.id) : plu ? `prod${plu.padStart(8, "0")}` : name;
   const skuId = data.sku_id ? String(data.sku_id) : plu;
-  const formatQty = num(data.product_format_quantity);
-  const price = round2(shelf);
-  const specSheet = specSheetFromCoto(data);
-  const brand = data.product_brand ? String(data.product_brand) : undefined;
-  const specs = resolveSpecs({ store: "coto", name, brand, ean, sheet: specSheet });
-  const publishedPreview = available ? publishPrice(price) : null;
-  const fromFormat = unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, publishedPreview ?? 0);
-  const formatUnit = fromFormat && isPlaceholderMeasure(fromFormat.amount, fromFormat.unit, name) ? undefined : fromFormat;
-  let parsedUnit =
-    publishedPreview == null
-      ? undefined
-      : nameSaysApproximate(name)
-        ? unitPricePerKilo(publishedPreview, "nombre:aprox")
-        : unitFromSpecs(specs, publishedPreview) || unitPriceFromPack(name, publishedPreview) || formatUnit;
-  const times = detachedMassCount(name);
-  const named = parsePackSize(name);
-  // product_format solo confirma el pack si es N × el peso del nombre. 1 kg no es 0,972 kg.
-  if (times && named?.unit === "kg" && formatUnit?.unit === "kg" && equalsPackTotal(formatUnit.amount, named.amount, times)) {
-    parsedUnit = { ...formatUnit, confidence: "verified", specSource: "coto:product_format" };
-  }
-  if (publishedPreview != null) parsedUnit = preferExplicitName(name, publishedPreview, parsedUnit);
-  const sane = sanePackUnit({
-    name,
-    price: publishedPreview ?? 0,
-    format: data.product_format ? String(data.product_format) : undefined,
-    unit: parsedUnit,
-  });
-  const unit = publishedPreview != null ? sane.unit : undefined;
-  if (unit?.unit === "l" && unit.specSource === "coto:product_format") {
-    specs.liters = { value: unit.amount, confidence: "verified", specSource: unit.specSource };
-  }
-  if (unit?.unit === "kg" && unit.specSource === "nombre:aprox") {
-    specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
-  } else if (!unit && parsedUnit?.unit === "kg") {
-    delete specs.kilograms;
-  }
-  const categories = categoriesFromCoto(data);
-  const promos = promosFromCoto(data, price);
-  const alerts: string[] = [];
-  if (availabilityKnown && !available) alerts.push("Sin stock en la sucursal de precios.");
-  if (!priceReliable) {
-    alerts.push("Precio indexado sin confirmar: no hay precio sin impuestos ni stock en la sucursal.");
-  }
-  if (publishedPreview != null && sane.alert) alerts.push(sane.alert);
-  if (publishedPreview != null && !unit && formatUnit == null && fromFormat && isPlaceholderMeasure(fromFormat.amount, fromFormat.unit, name)) {
-    alerts.push("La ficha dice 1 kg pero el nombre no trae un tamaño. No se compara por kilo.");
-  }
-  const published = publishedPreview;
+  const raw = cotoRaw(data, selected);
+  const sized = nameSizeFields(name, shelf.price);
   return {
     store: "coto",
     id,
     skuId,
     name,
-    brand,
+    brand: data.product_brand ? String(data.product_brand) : undefined,
     ean: ean && ean !== "null" ? ean : undefined,
     url: cotoUrl(data, selectedStore, plu),
     imageUrl: data.image_url ? String(data.image_url) : undefined,
-    price: published,
-    listPrice: published == null ? null : round2(Math.max(list, shelf)),
+    price: shelf.price,
+    listPrice: shelf.listPrice,
     currency: "ARS",
-    priceSource: {
-      source: "constructor",
-      sellingPrice: price,
-      offerPrice: price,
-      ...(Number.isFinite(list) ? { offerListPrice: round2(list), listPrice: round2(Math.max(list, shelf)) } : {}),
-    },
-    priceRange: {
-      sellingPrice: { lowPrice: price, highPrice: price },
-      listPrice: { lowPrice: round2(Math.max(list, shelf)), highPrice: round2(Math.max(list, shelf)) },
-    },
-    specs,
-    specSheet,
-    ...(categories?.length ? { categories } : {}),
+    ...(shelf.priceSource ? { priceSource: shelf.priceSource } : {}),
+    ...(Object.keys(raw).length ? { raw } : {}),
+    ...sized,
     available,
     ...(availabilityKnown && !available ? { stock: 0 } : {}),
-    stockReliable: availabilityKnown && !available,
-    priceReliable,
-    unit,
-    promos,
-    ...(published != null ? { bestEffectivePrice: bestEffectivePrice(price, promos) } : {}),
-    ...(alerts.length ? { alerts } : {}),
+    stockReliable: availabilityKnown,
+    promos: promosFromCoto(data, shelf.price ?? undefined),
     pricingStoreId: selectedStore,
-    availableStoreIds: availableIds.slice(0, 40),
+    availableStoreIds: availableIds,
   };
-}
-
-/** El árbol de Constructor: path_list más el nombre del grupo. Se salta la raíz "Categorias". */
-function categoriesFromCoto(data: Record<string, unknown>): string[] | undefined {
-  const groups = Array.isArray(data.groups) ? (data.groups as Record<string, unknown>[]) : [];
-  const paths: string[] = [];
-  for (const group of groups) {
-    const list = Array.isArray(group.path_list) ? (group.path_list as Record<string, unknown>[]) : [];
-    const names = list
-      .map((node) => String(node.display_name || "").trim())
-      .filter((name) => name && normalizeQuery(name) !== "categorias");
-    const own = String(group.display_name || "").trim();
-    if (own && normalizeQuery(own) !== "categorias" && normalizeQuery(names[names.length - 1] || "") !== normalizeQuery(own)) {
-      names.push(own);
-    }
-    if (names.length) paths.push(`/${names.join("/")}/`);
-  }
-  if (!paths.length) return undefined;
-  paths.sort((a, b) => b.length - a.length);
-  return paths;
 }
 
 function cotoUrl(data: Record<string, unknown>, storeId: string, plu: string): string {
@@ -218,38 +151,26 @@ export class CotoStore implements StoreAdapter {
   readonly loginRequiredToBuildCart = false;
   readonly loginRequiredToPay = true;
   readonly limitations =
-    "El catálogo sale de la búsqueda pública de Constructor.io que usa el sitio. El carrito de Coto y el checkout piden login en cotodigital: este servidor arma un carrito local y devuelve links a cada producto. La sucursal de precios por defecto es 200. Los nombres del directorio de sucursales no traen ese código numérico.";
+    "El catálogo sale de la búsqueda pública de Constructor.io que usa el sitio. El precio es el listPrice de la sucursal pedida: si esa sucursal no está en el payload, el precio queda null. El carrito de Coto pide login: este servidor arma un carrito local y devuelve el link de cada producto. La sucursal de precios por defecto es 200.";
 
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
     const storeId = padStore(ctx.storeId);
     const limit = clamp(ctx.limit);
-    const found = await searchWithFallback(query, limit, async (text, count) => {
-      const page = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(text)}`);
-      page.searchParams.set("key", CONSTRUCTOR_KEY);
-      page.searchParams.set("num_results_per_page", String(count));
-      const hits = await constructorGet(page);
-      return hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
-    });
-    let products = found.products;
+    const page = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(query)}`);
+    page.searchParams.set("key", CONSTRUCTOR_KEY);
+    page.searchParams.set("num_results_per_page", String(limit));
+    const hits = await constructorGet(page);
+    let products = hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
     if (ctx.sort === "price_asc") products = [...products].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
     if (ctx.sort === "price_desc") products = [...products].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
-    products = markUnitPriceOutliers(applyQueryRelevance(query, products), query);
-    const via =
-      found.matchedVia === "brand"
-        ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
-        : found.matchedVia === "variant"
-          ? ` Sin resultados para "${query}". Se usó "${found.fallbackQuery}".`
-          : "";
     return {
       store: this.id,
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(products.map((product) => (product.outlier ? null : priceUnlessUnrelated(product)))),
+      priceRange: priceSpan(products.map((product) => product.price)),
       pricingStoreId: storeId,
-      matchedVia: found.matchedVia,
-      ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
-      note: `Precios de la sucursal ${storeId}. El carrito online de Coto no se puede llenar sin login.${via}`,
+      note: `Precios de la sucursal ${storeId}, copiados del listPrice de esa sucursal. El carrito online de Coto no se puede llenar sin login.`,
     };
   }
 

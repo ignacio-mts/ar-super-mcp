@@ -31,7 +31,6 @@ function sample(): Product {
     available: true,
     stockReliable: true,
     promos: [{ label: "Tarjeta Carrefour 15%", kind: "payment", percentOff: 15 }],
-    unit: { amount: 0.5, unit: "kg", pricePerUnit: 4400, label: "$4.400/kg" },
   };
 }
 

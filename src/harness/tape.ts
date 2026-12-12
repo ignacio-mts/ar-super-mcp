@@ -18,10 +18,16 @@ export interface ProductSnapshot {
   name: string;
   ean?: string;
   price: number | null;
+  listPrice: number | null;
   available: boolean;
-  unrelated?: boolean;
-  outlier?: boolean;
-  unit?: { amount: number; unit: string; pricePerUnit: number; specSource?: string };
+  priceSource?: string;
+  sizeFromName?: { amount: number; unit: string; count?: number; source: string };
+  unitPrice?: { amount: number; unit: string; source: string };
+  derivedUnitPrice?: { pricePerUnit: number; unit: string; source: string };
+  measurementUnit?: string;
+  unitMultiplier?: number;
+  precioPorUnd?: string;
+  productFormat?: string;
 }
 
 export interface FixtureFile {
@@ -174,19 +180,35 @@ function snapshot(result: SearchResult): ProductSnapshot[] {
     name: product.name,
     ...(product.ean ? { ean: product.ean } : {}),
     price: product.price,
+    listPrice: product.listPrice,
     available: product.available,
-    ...(product.unrelated ? { unrelated: true } : {}),
-    ...(product.outlier ? { outlier: true } : {}),
-    ...(product.unit
+    ...(product.priceSource ? { priceSource: product.priceSource.source } : {}),
+    ...(product.sizeFromName
       ? {
-          unit: {
-            amount: product.unit.amount,
-            unit: product.unit.unit,
-            pricePerUnit: product.unit.pricePerUnit,
-            ...(product.unit.specSource ? { specSource: product.unit.specSource } : {}),
+          sizeFromName: {
+            amount: product.sizeFromName.amount,
+            unit: product.sizeFromName.unit,
+            ...(product.sizeFromName.count != null ? { count: product.sizeFromName.count } : {}),
+            source: product.sizeFromName.source,
           },
         }
       : {}),
+    ...(product.unitPrice
+      ? { unitPrice: { amount: product.unitPrice.amount, unit: product.unitPrice.unit, source: product.unitPrice.source } }
+      : {}),
+    ...(product.derivedUnitPrice
+      ? {
+          derivedUnitPrice: {
+            pricePerUnit: product.derivedUnitPrice.pricePerUnit,
+            unit: product.derivedUnitPrice.unit,
+            source: product.derivedUnitPrice.source,
+          },
+        }
+      : {}),
+    ...(product.raw?.measurementUnit ? { measurementUnit: product.raw.measurementUnit } : {}),
+    ...(product.raw?.unitMultiplier != null ? { unitMultiplier: product.raw.unitMultiplier } : {}),
+    ...(product.raw?.precioPorUnd ? { precioPorUnd: product.raw.precioPorUnd } : {}),
+    ...(product.raw?.productFormat ? { productFormat: product.raw.productFormat } : {}),
   }));
 }
 

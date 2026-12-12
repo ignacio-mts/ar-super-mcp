@@ -104,7 +104,6 @@ export function itemFromProduct(product: Product, quantity: number): CartItem {
     url: product.url,
     imageUrl: product.imageUrl,
     promos: product.promos,
-    unit: product.unit,
     available: product.available,
   };
 }
@@ -138,11 +137,10 @@ export function renderSummary(cart: Cart, storeName: string, deepLinks: Array<{ 
     lines.push("El carrito está vacío.");
   }
   for (const item of cart.items) {
-    const unit = item.unit ? ` · ${item.unit.label}` : "";
     const list =
       item.listPrice > item.price + 0.009 ? ` (lista ${formatArs(item.listPrice)})` : "";
     const stock = item.available ? "" : " · SIN STOCK";
-    lines.push(`- ${item.name} × ${item.quantity} — ${formatArs(item.price)}${list}${unit}${stock}`);
+    lines.push(`- ${item.name} × ${item.quantity} — ${formatArs(item.price)}${list}${stock}`);
     for (const promo of item.promos) lines.push(`  Promo: ${promoLine(promo)}`);
   }
   lines.push("");

@@ -3,7 +3,7 @@ import type { StoreAdapter } from "../core/types.js";
 import { createVtexStore } from "./vtex.js";
 
 const VTEX_NOTE =
-  "Catálogo público de VTEX. La búsqueda usa intelligent-search: si trae priceRange, ese es el precio de góndola (el Price del seller a veces queda viejo). El ListPrice de Jumbo, Disco y Vea a veces viene ×100 y se normaliza. El stock del seller principal puede ser un tope (99999) y no el de una sucursal. Pagar exige login en el sitio; este servidor no lo hace.";
+  "Catálogo público de VTEX. El precio publicado es el lowPrice de priceRange si el payload lo trae, y si no, commertialOffer.Price. ListPrice se copia tal cual: a veces llega en centavos y no se convierte. El stock 99999 es un tope del seller (stockReliable false). Pagar exige login en el sitio; este servidor no lo hace.";
 
 export function allStores(): StoreAdapter[] {
   return [

@@ -19,7 +19,7 @@ async function main(): Promise<void> {
         continue;
       }
       const promo = first.promos[0]?.label ? ` promo="${first.promos[0].label}"` : "";
-      const unit = first.unit ? ` ${first.unit.pricePerUnit}/${first.unit.unit}` : "";
+      const unit = first.sizeFromName ? ` ${first.sizeFromName.amount} ${first.sizeFromName.unit} (${first.sizeFromName.source})` : "";
       console.log(
         `OK   ${store.id} n=${result.products.length} ${elapsed} ms | ${first.name} $${first.price} ean=${first.ean || "-"} stock=${first.stockReliable ? first.stock : "n/d"}${unit}${promo}`,
       );
