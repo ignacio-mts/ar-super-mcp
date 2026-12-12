@@ -21,7 +21,8 @@ function product(partial: Partial<Product> & Pick<Product, "name">): Product {
 
 describe("búsqueda de respaldo", () => {
   it("arma variantes sin acento y en singular", () => {
-    assert.deepEqual(queryVariants("papel higiénico"), ["papel higienico", "papel higienicos"]);
+    assert.deepEqual(queryVariants("papel higiénico"), ["papel higienico"]);
+    assert.deepEqual(queryVariants("rollo de cocina"), []);
     assert.deepEqual(queryVariants("pañales"), ["panales", "panal"]);
     assert.ok(categoryFor("papel higienico")?.brands.includes("Higienol"));
     assert.ok(categoryFor("leche descremada")?.brands.includes("La Serenisima"));
@@ -55,7 +56,8 @@ describe("búsqueda de respaldo", () => {
     );
     assert.equal(found.products[0]?.fallbackQuery, "Higienol");
     assert.equal(found.products[2]?.fallbackQuery, "Elite");
-    assert.ok(calls.includes("papel higienicos"));
+    assert.equal(calls.includes("papel higienicos"), false);
+    assert.equal(calls.includes("rollo de cocinas"), false);
     assert.equal(calls.filter((call) => call === "papel higienico").length, 1);
   });
 });

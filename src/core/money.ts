@@ -86,13 +86,49 @@ export function pesosFromMaybeCents(value: number, selling: number): number {
   return round2(value);
 }
 
+/**
+ * Jumbo, Disco y Vea mandan el listPrice sin IVA (precio / 1,21), a veces
+ * además en centavos. Después de pasar a pesos, si × 1,21 cae justo en el
+ * precio de venta (o en un entero por encima), se publica con IVA.
+ * El resultado nunca queda por debajo del precio de venta.
+ */
+export function grossListPrice(list: number, selling: number): number {
+  if (!(list > 0)) return selling > 0 ? round2(selling) : 0;
+  if (!(selling > 0)) return round2(list);
+  const withIva = list * 1.21;
+  const ivaLandsOnShelf = Math.abs(withIva - selling) / selling <= 0.015;
+  const ratio = list / selling;
+  const typicalNet = ratio >= 0.78 && ratio <= 0.9;
+  const ivaIsRound = Math.abs(withIva - Math.round(withIva)) < 0.05;
+  const listIsRound = Math.abs(list - Math.round(list)) < 0.05;
+  const netOfHigherList = !listIsRound && ivaIsRound && withIva >= selling * 0.98 && withIva <= selling * 5;
+  if (ivaLandsOnShelf) return round2(selling);
+  if (typicalNet || netOfHigherList) {
+    return round2(Math.max(Math.round(withIva), selling));
+  }
+  return round2(Math.max(list, selling));
+}
+
 export function normalizeShelfPrices(price: number, listPrice: number): { price: number; listPrice: number } {
   let selling = Number.isFinite(price) ? price : 0;
   let list = Number.isFinite(listPrice) ? listPrice : selling;
   if (selling > 0) list = pesosFromMaybeCents(list, selling);
   if (!Number.isFinite(list) || list <= 0) list = selling;
+  if (selling > 0) list = grossListPrice(list, selling);
   if (list < selling) list = selling;
   return { price: round2(selling), listPrice: round2(list) };
+}
+
+/** Precio de góndola publicable. Cero o negativo no es un precio: queda null. */
+export function publishPrice(price: number): number | null {
+  if (!(price > 0)) return null;
+  return round2(price);
+}
+
+export function priceSpan(prices: Array<number | null | undefined>): { minPrice: number; maxPrice: number } | undefined {
+  const nums = prices.filter((price): price is number => price != null && price > 0);
+  if (!nums.length) return undefined;
+  return { minPrice: round2(Math.min(...nums)), maxPrice: round2(Math.max(...nums)) };
 }
 
 export function fromCents(value: number): number {
@@ -175,6 +211,7 @@ function leadRolls(before: string): number | undefined {
 
 /** Metros totales = rollos × metros por rollo. "4 Un", "6u" y "4 Ud." cuentan como rollos. */
 function parseLength(source: string): PackSize | null {
+  if (/servillet|pa[nñ]uel|toallita/.test(source)) return null;
   const meter = source.match(/(\d+(?:[.,]\d+)?)\s*(metros|mts|metro|mt|m)(?![²2a-z])/i);
   if (!meter || meter.index == null) return null;
   const each = parseNumber(meter[1]);
@@ -200,13 +237,24 @@ function parsePaperGrid(source: string): PackSize | null {
   return { amount: rolls * each, unit: "m", rolls, metersPerRoll: each };
 }
 
+/** Servilletas, pañuelos y toallitas no son rollos: "80 u" son unidades. */
+export function isRollProduct(text: string): boolean {
+  const source = text.toLowerCase();
+  if (/servillet|pa[nñ]uel|toallita|toallitas/.test(source)) return false;
+  return /papel|higien|rollo/.test(source);
+}
+
 function parseCount(source: string): PackSize | null {
-  const rolls = rollCount(source);
-  if (rolls && rolls >= 1) return { amount: rolls, unit: "un", rolls };
+  const countWord = rollCount(source);
+  if (countWord && countWord >= 1) {
+    if (isRollProduct(source)) return { amount: countWord, unit: "un", rolls: countWord };
+    return { amount: countWord, unit: "un" };
+  }
   const bare = source.match(/(\d+)\s*[x×](?!\s*\d)\b/);
   if (!bare) return null;
   const count = Number(bare[1]);
   if (!(count >= 2 && count <= 48)) return null;
+  if (!isRollProduct(source)) return { amount: count, unit: "un" };
   return { amount: count, unit: "un", rolls: count };
 }
 
@@ -326,6 +374,39 @@ export function unitPriceFromGramaje(
     return plausible(unitPriceFromFactor(consumo, unit, price) ?? null);
   }
   return undefined;
+}
+
+/**
+ * "2.25cc" en una gaseosa, con ficha en litros, es 2,25 l. Un volumen
+ * diminuto o un precio por litro imposible no se publica.
+ */
+export function sanePackUnit(input: {
+  name: string;
+  price: number;
+  format?: string;
+  unit?: UnitPrice;
+}): { unit?: UnitPrice; alert?: string } {
+  const name = input.name.toLowerCase();
+  const format = (input.format || "").toLowerCase();
+  const formatIsLiter = /litro|\blt\b/.test(format);
+  const drink = /gaseosa|cola|soda|agua|jugo|cerveza|bebida/.test(name);
+  const miswritten = name.match(/(\d+[.,]\d+)\s*(?:cc|ml)\b/);
+  let unit = input.unit;
+  if (miswritten && (formatIsLiter || drink)) {
+    const liters = Number(miswritten[1].replace(",", "."));
+    if (liters >= 0.2 && liters <= 8) {
+      const fixed = unitPriceFromPack(`${liters} l`, input.price);
+      if (fixed) unit = { ...fixed, confidence: "verified", specSource: formatIsLiter ? "coto:product_format" : "nombre" };
+    }
+  }
+  if (!unit) return {};
+  const tinyDrink = unit.unit === "l" && unit.amount < 0.05 && (drink || formatIsLiter);
+  const absurdLiter = unit.unit === "l" && unit.pricePerUnit > 50000;
+  const absurdMass = unit.unit === "kg" && unit.pricePerUnit > 200000;
+  if (tinyDrink || absurdLiter || absurdMass) {
+    return { alert: "La unidad no cierra (volumen o precio por unidad imposible). No se compara por esa unidad." };
+  }
+  return { unit };
 }
 
 export function unitPriceFromFormat(

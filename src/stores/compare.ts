@@ -1,6 +1,7 @@
-import { normalizePostal, round2 } from "../core/money.js";
+import { normalizeQuery } from "../core/fallback.js";
+import { normalizePostal, priceSpan, round2 } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
-import type { BaseUnit, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
+import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
 
 export interface CompareOffer {
   store: string;
@@ -16,6 +17,8 @@ export interface CompareGroup {
   offers: CompareOffer[];
   comparableUnit: BaseUnit | null;
   alerts: string[];
+  /** Mínimo y máximo de los precios de góndola del grupo. */
+  priceRange?: SetPriceRange;
   cheapest?: {
     store: string;
     price: number;
@@ -51,7 +54,7 @@ function packsAgree(offers: CompareOffer[], unit: BaseUnit): boolean {
 function offerValue(offer: CompareOffer, unit: BaseUnit | null): number {
   if (unit === "un" && offer.product.unit?.pricePerRoll) return offer.product.unit.pricePerRoll;
   if (unit && offer.product.unit?.unit === unit) return offer.product.unit.pricePerUnit;
-  return offer.product.price;
+  return offer.product.price ?? Number.POSITIVE_INFINITY;
 }
 
 function everyOfferHasRollPrice(offers: CompareOffer[]): boolean {
@@ -59,7 +62,39 @@ function everyOfferHasRollPrice(offers: CompareOffer[]): boolean {
 }
 
 function usablePrice(offer: CompareOffer): boolean {
-  return offer.product.available && offer.product.priceReliable !== false && offer.product.price > 0;
+  return offer.product.available && offer.product.priceReliable !== false && (offer.product.price ?? 0) > 0;
+}
+
+const GENERIC_TOKENS = new Set([
+  "rollo",
+  "rollos",
+  "cocina",
+  "papel",
+  "higienico",
+  "hoja",
+  "doble",
+  "simple",
+  "pack",
+  "pano",
+  "panos",
+  "unidad",
+  "unidades",
+  "con",
+  "precorte",
+]);
+
+/** Mismo código de barras con otra marca y otro nombre no es el mismo producto. */
+export function sameProductIdentity(left: Product, right: Product): boolean {
+  const brandA = normalizeQuery(left.brand || "");
+  const brandB = normalizeQuery(right.brand || "");
+  const nameA = normalizeQuery(left.name);
+  const nameB = normalizeQuery(right.name);
+  if (!brandA || !brandB || brandA === brandB) return true;
+  if (nameA.includes(brandB) || nameB.includes(brandA)) return true;
+  const tokens = (name: string, brand: string) =>
+    name.split(" ").filter((token) => token.length > 3 && token !== brand && !GENERIC_TOKENS.has(token));
+  const shared = tokens(nameA, brandA).filter((token) => tokens(nameB, brandB).includes(token));
+  return shared.length > 0;
 }
 
 function median(values: number[]): number {
@@ -87,7 +122,7 @@ function markOutliers(group: CompareGroup): void {
 }
 
 export function groupOffers(results: SearchResult[]): CompareGroup[] {
-  const byEan = new Map<string, CompareGroup>();
+  const byKey = new Map<string, CompareGroup>();
   const loose: CompareGroup[] = [];
   for (const result of results) {
     for (const product of result.products) {
@@ -103,12 +138,33 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
         });
         continue;
       }
-      const existing = byEan.get(ean);
-      if (existing) existing.offers.push(offer);
-      else byEan.set(ean, { ean, name: product.name, offers: [offer], comparableUnit: null, alerts: [] });
+      const clusters = [...byKey.values()].filter((group) => group.ean === ean);
+      const match = clusters.find((group) => sameProductIdentity(group.offers[0].product, product));
+      if (match) match.offers.push(offer);
+      else {
+        byKey.set(`${ean}:${byKey.size}`, {
+          ean,
+          name: product.name,
+          offers: [offer],
+          comparableUnit: null,
+          alerts: [...(product.alerts ?? [])],
+        });
+      }
     }
   }
-  const groups = [...byEan.values(), ...loose];
+  const eanCounts = new Map<string, number>();
+  for (const group of byKey.values()) {
+    if (!group.ean) continue;
+    eanCounts.set(group.ean, (eanCounts.get(group.ean) ?? 0) + 1);
+  }
+  for (const group of byKey.values()) {
+    if (group.ean && (eanCounts.get(group.ean) ?? 0) > 1) {
+      group.alerts.push(
+        `El EAN ${group.ean} figura en productos de otra marca. No se agrupan: el nombre no coincide.`,
+      );
+    }
+  }
+  const groups = [...byKey.values(), ...loose];
   for (const group of groups) {
     if (group.ean) {
       const unit = sharedUnit(group.offers);
@@ -124,6 +180,14 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       } else if (unit && !packsAgree(group.offers, unit)) {
         group.comparableUnit = null;
         group.alerts.push("El contenido declarado no coincide entre cadenas; se compara el precio del paquete.");
+      } else if (!unit) {
+        const kinds = [...new Set(group.offers.map((offer) => offer.product.unit?.unit).filter((kind): kind is BaseUnit => kind != null))];
+        group.comparableUnit = null;
+        group.alerts.push(
+          kinds.length > 1
+            ? `Las cadenas declaran unidades distintas (${kinds.join(" y ")}). No se compara el precio por unidad.`
+            : "No hay una unidad en común para este EAN. No se compara el precio por unidad.",
+        );
       } else {
         group.comparableUnit = unit;
       }
@@ -142,7 +206,8 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       .slice()
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     const best = ranked[0];
-    if (best) {
+    group.priceRange = priceSpan(group.offers.map((offer) => offer.product.price));
+    if (best && best.product.price != null) {
       group.cheapest = {
         store: best.store,
         price: best.product.price,
@@ -173,6 +238,7 @@ export async function compareSearch(
   sameProduct: CompareGroup[];
   errors: Array<{ store: string; message: string }>;
   notes: string[];
+  priceRange?: SetPriceRange;
 }> {
   const postalCode = normalizePostal(ctx.postalCode);
   const results: SearchResult[] = [];
@@ -197,12 +263,14 @@ export async function compareSearch(
         : `${result.storeName}: sin resultados para "${query}". Se usó "${result.fallbackQuery}".`,
     );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
+  const priceRange = priceSpan(groups.flatMap((group) => group.offers.map((offer) => offer.product.price)));
   return {
     query,
     postalCode,
     groups,
     sameProduct,
     errors,
+    ...(priceRange ? { priceRange } : {}),
     notes: [
       ...fallbackNotes,
       "El emparejamiento es por EAN. Si un EAN aparece en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual, con sin stock si no se puede comprar.",

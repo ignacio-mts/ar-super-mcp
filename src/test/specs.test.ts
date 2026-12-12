@@ -21,6 +21,7 @@ describe("ficha de contenido", () => {
     assert.equal(specs.rolls?.value, 4);
     assert.equal(specs.rolls?.confidence, "inferred");
     assert.equal(specs.metersPerRoll?.value, 30);
+    assert.equal(specs.metersPerRoll?.specSource, "derivado:changomas:Gramaje factor de conversión/changomas:nombre");
     const unit = unitFromSpecs(specs, 2669);
     assert.equal(unit?.amount, 120);
     assert.equal(unit?.unit, "m");

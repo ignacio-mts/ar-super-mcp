@@ -308,10 +308,10 @@ describe("mapeo de catálogo", () => {
     );
     assert.equal(fresh?.price, 2590);
     assert.equal(fresh?.listPrice, 2590);
-    assert.equal(fresh?.priceSource?.listPrice, 2140.5);
-    assert.equal(fresh?.priceSource?.offerListPrice, 1892.56);
+    assert.equal(fresh?.priceSource?.listPrice, 2590);
+    assert.equal(fresh?.priceSource?.offerListPrice, 2290);
     assert.equal(fresh?.priceRange?.sellingPrice.lowPrice, 2590);
-    assert.equal(fresh?.priceRange?.listPrice.lowPrice, 2140.5);
+    assert.equal(fresh?.priceRange?.listPrice.lowPrice, 2590);
     const empty = mapVtexProduct(
       {
         productId: "e",

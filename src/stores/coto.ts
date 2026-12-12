@@ -3,11 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
-import { round2, unitPriceFromFormat, unitPriceFromPack } from "../core/money.js";
+import { priceSpan, publishPrice, round2, sanePackUnit, unitPriceFromFormat, unitPriceFromPack } from "../core/money.js";
 import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
 import { resolveSpecs, specSheetFromCoto, unitFromSpecs } from "../core/specs.js";
 import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
 
+// Clave pública del frontend de coto.com.ar (Constructor.io). Viaja en claro en el sitio. No es una credencial.
 const CONSTRUCTOR_KEY = process.env.COTO_CONSTRUCTOR_KEY || "key_r6xzz4IAoTWcipni";
 const DEFAULT_STORE = process.env.COTO_STORE_ID || "200";
 const ORIGIN = {
@@ -74,16 +75,28 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const specSheet = specSheetFromCoto(data);
   const brand = data.product_brand ? String(data.product_brand) : undefined;
   const specs = resolveSpecs({ store: "coto", name, brand, ean, sheet: specSheet });
-  const unit =
+  const parsedUnit =
     unitFromSpecs(specs, price) ||
     unitPriceFromPack(name, price) ||
     unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
+  const sane = sanePackUnit({
+    name,
+    price,
+    format: data.product_format ? String(data.product_format) : undefined,
+    unit: parsedUnit,
+  });
+  const unit = sane.unit;
+  if (unit?.unit === "l" && unit.specSource === "coto:product_format") {
+    specs.liters = { value: unit.amount, confidence: "verified", specSource: unit.specSource };
+  }
   const promos = promosFromCoto(data, price);
   const alerts: string[] = [];
   if (availabilityKnown && !available) alerts.push("Sin stock en la sucursal de precios.");
   if (!priceReliable) {
     alerts.push("Precio indexado sin confirmar: no hay precio sin impuestos ni stock en la sucursal.");
   }
+  if (sane.alert) alerts.push(sane.alert);
+  const published = publishPrice(price);
   return {
     store: "coto",
     id,
@@ -93,8 +106,8 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     ean: ean && ean !== "null" ? ean : undefined,
     url: cotoUrl(data, selectedStore, plu),
     imageUrl: data.image_url ? String(data.image_url) : undefined,
-    price,
-    listPrice: round2(Math.max(list, shelf)),
+    price: published,
+    listPrice: published == null ? null : round2(Math.max(list, shelf)),
     currency: "ARS",
     priceSource: {
       source: "constructor",
@@ -163,8 +176,8 @@ export class CotoStore implements StoreAdapter {
       return hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
     });
     let products = found.products;
-    if (ctx.sort === "price_asc") products = [...products].sort((a, b) => a.price - b.price);
-    if (ctx.sort === "price_desc") products = [...products].sort((a, b) => b.price - a.price);
+    if (ctx.sort === "price_asc") products = [...products].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
+    if (ctx.sort === "price_desc") products = [...products].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
     const via =
       found.matchedVia === "brand"
         ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
@@ -176,6 +189,7 @@ export class CotoStore implements StoreAdapter {
       storeName: this.name,
       query,
       products,
+      priceRange: priceSpan(products.map((product) => product.price)),
       pricingStoreId: storeId,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

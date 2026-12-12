@@ -6,6 +6,8 @@ import {
   normalizePostal,
   normalizeShelfPrices,
   pesosFromMaybeCents,
+  priceSpan,
+  publishPrice,
   round2,
   unitPriceFromFactor,
   unitPriceFromGramaje,
@@ -136,6 +138,12 @@ export function mapVtexProduct(
   );
   const alerts: string[] = [];
   if (!available) alerts.push("Sin stock");
+  const shelf = publishPrice(prices.price);
+  const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
+  if (!available && prices.price > 0 && prices.price < 100 && household) {
+    alerts.push(`El catálogo sin stock trae $${prices.price}, un precio que no cierra para este producto. No se publica.`);
+  }
+  const published = !available && prices.price > 0 && prices.price < 100 && household ? null : shelf;
   return {
     store: storeId,
     id: String(raw.productId || ""),
@@ -145,8 +153,8 @@ export function mapVtexProduct(
     ean: ean && ean !== "null" ? ean : undefined,
     url: String(raw.link || ""),
     imageUrl: images[0]?.imageUrl ? String(images[0].imageUrl) : undefined,
-    price: prices.price,
-    listPrice: prices.listPrice,
+    price: published,
+    listPrice: published == null ? null : prices.listPrice,
     currency: "ARS",
     priceSource: prices.priceSource,
     priceRange: prices.priceRange,
@@ -195,13 +203,15 @@ function resolveShelfPrices(
   const listRaw = listSide.low ?? (Number.isFinite(offerListPrice) && offerListPrice > 0 ? offerListPrice : sellingRaw);
   const normalized = normalizeShelfPrices(sellingRaw, listRaw);
   const selling = normalized.price;
-  const listInPesos = pesosFromMaybeCents(listRaw, selling || sellingRaw);
+  const listInPesos = normalized.listPrice;
   const offerInPesos = Number.isFinite(offerPrice) && offerPrice > 0 ? round2(offerPrice) : undefined;
   const offerListAnchor = offerInPesos && offerInPesos > 0 ? offerInPesos : selling;
   const offerListInPesos =
-    Number.isFinite(offerListPrice) && offerListPrice > 0 ? pesosFromMaybeCents(offerListPrice, offerListAnchor) : undefined;
+    Number.isFinite(offerListPrice) && offerListPrice > 0
+      ? normalizeShelfPrices(offerListAnchor, offerListPrice).listPrice
+      : undefined;
   const highSell = sell.high != null ? pesosFromMaybeCents(sell.high, selling || sellingRaw) : selling;
-  const highList = listSide.high != null ? pesosFromMaybeCents(listSide.high, selling || sellingRaw) : listInPesos;
+  const highList = listSide.high != null ? normalizeShelfPrices(selling || sellingRaw, listSide.high).listPrice : listInPesos;
   return {
     ...normalized,
     priceSource: {
@@ -285,6 +295,7 @@ export class VtexStore implements StoreAdapter {
       storeName: this.name,
       query,
       products: found.products,
+    priceRange: priceSpan(found.products.map((product) => product.price)),
       postalCode,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

@@ -2,6 +2,7 @@
   "name": "ar-super-mcp",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Servidores MCP para comparar precios y armar carritos en supermercados online de Buenos Aires.",
   "type": "module",
   "engines": {

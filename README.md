@@ -1,31 +1,28 @@
 # ar-super-mcp
 
-Servidores MCP para armar la compra y comparar precios en supermercados con venta online en CABA y el AMBA. Pensado para un asistente (Lita) que busca, mira promos y deja el carrito listo. **Ningún servidor paga ni confirma el pedido solo**: el último paso es un handoff al sitio de la cadena, y recién después de un token de confirmación.
+Servidores [MCP](https://modelcontextprotocol.io) para buscar y comparar precios de supermercados argentinos con venta online en CABA y el AMBA.
 
-## Cadenas
+Cada cadena es un servidor. Hay uno más, `compare`, que busca en todas y junta por código de barras.
 
-| Id | Tienda | Cómo se lee |
-| --- | --- | --- |
-| `coto` | Coto Digital | Búsqueda pública de Constructor.io (la misma que usa coto.com.ar) |
-| `changomas` | ChangoMás / Más Online (ex Walmart) | VTEX en [masonline.com.ar](https://www.masonline.com.ar) |
-| `carrefour` | Carrefour | VTEX |
-| `jumbo` | Jumbo | VTEX |
-| `disco` | Disco | VTEX |
-| `vea` | Vea | VTEX |
-| `dia` | Día | VTEX en `diaonline.supermercadosdia.com.ar` |
-| `compare` | Todas | Busca en paralelo, agrupa por EAN y completa por código de barras |
+| Id | Cadena |
+| --- | --- |
+| `coto` | Coto |
+| `carrefour` | Carrefour |
+| `disco` | Disco |
+| `jumbo` | Jumbo |
+| `vea` | Vea |
+| `dia` | Día |
+| `changomas` | ChangoMás (Más Online) |
+| `compare` | Las siete, juntas |
 
-Quedaron afuera:
+## Qué no hace
 
-- **Toledo.** Tiene tienda VTEX, pero la cobertura fuerte es Mar del Plata y provincia, no CABA/AMBA. No hay servidor ni puerto.
-- **La Anónima.** No tiene catálogo VTEX ni otra API pública de búsqueda. El sitio es HTML propio y la red es sobre todo patagónica.
-- **Cooperativa Obrera.** Cobertura del sur bonaerense, no de CABA/AMBA.
-- **Mercado Libre.** `api.mercadolibre.com` respondió 403 y el carrito pide OAuth.
-- **Farmacity.** El catálogo VTEX anda, pero es farmacia, no supermercado.
+No paga, no compra y no manda el pedido. El checkout arma un resumen y, si la persona confirma, devuelve el link para terminar en el sitio de la cadena. No hay usuario, contraseña ni tarjeta.
 
 ## Requisitos
 
-Node.js 20 o más nuevo. No hace falta `apt`: alcanza con `npm install`.
+- Node.js 20 o más nuevo
+- `npm`
 
 ## Instalación
 
@@ -36,77 +33,143 @@ npm install
 npm run build
 ```
 
-En una caja Linux, si el repo queda en `/home/box/ar-super-mcp`:
+El build deja los servidores en `<repo>/dist/`. `<repo>` es la carpeta donde clonaste el proyecto.
+
+## Cómo correr cada cadena (stdio)
+
+Un proceso por cadena. El protocolo MCP va por stdout. Los logs van a stderr.
 
 ```bash
-cd /home/box/ar-super-mcp
-npm install
-npm run build
+node <repo>/dist/cli.js coto
+node <repo>/dist/cli.js carrefour
+node <repo>/dist/cli.js disco
+node <repo>/dist/cli.js jumbo
+node <repo>/dist/cli.js vea
+node <repo>/dist/cli.js dia
+node <repo>/dist/cli.js changomas
+node <repo>/dist/cli.js compare
 ```
 
-## Variables de entorno
+### Cursor
 
-Ninguna es obligatoria. **No hay usuario ni contraseña**: el checkout no inicia sesión.
-
-| Variable | Default | Para qué |
-| --- | --- | --- |
-| `AR_SUPER_POSTAL_CODE` | `1425` | CP de CABA (Palermo) para el precio VTEX |
-| `AR_SUPER_DATA_DIR` | `~/.ar-super-mcp` | Carritos, CP elegido y tokens. Archivos en modo `0600` |
-| `AR_SUPER_MIN_INTERVAL_MS` | `350` | Pausa mínima entre requests al mismo host |
-| `AR_SUPER_CACHE_TTL_MS` | `180000` | Cache de búsquedas GET |
-| `COTO_STORE_ID` | `200` | Sucursal de precios de Coto |
-| `COTO_CONSTRUCTOR_KEY` | la key pública del sitio | Override si Coto rota la key de Constructor |
-| `HOST` | `127.0.0.1` | Solo con `--http` |
-| `PORT` | ver tabla | Solo con `--http` |
-
-`COTO_CONSTRUCTOR_KEY` es la key que el frontend de Coto manda en claro. No es una credencial de cuenta.
-
-## stdio
-
-Un proceso por cadena. Después del build:
-
-```bash
-node /home/box/ar-super-mcp/dist/cli.js coto
-node /home/box/ar-super-mcp/dist/cli.js changomas
-node /home/box/ar-super-mcp/dist/cli.js carrefour
-node /home/box/ar-super-mcp/dist/cli.js jumbo
-node /home/box/ar-super-mcp/dist/cli.js disco
-node /home/box/ar-super-mcp/dist/cli.js vea
-node /home/box/ar-super-mcp/dist/cli.js dia
-node /home/box/ar-super-mcp/dist/cli.js compare
-```
-
-Ejemplo para un cliente MCP (Cursor, Claude Desktop, etc.):
+En la configuración MCP del proyecto o del usuario:
 
 ```json
 {
   "mcpServers": {
     "coto": {
       "command": "node",
-      "args": ["/home/box/ar-super-mcp/dist/cli.js", "coto"],
+      "args": ["<repo>/dist/cli.js", "coto"],
       "env": { "AR_SUPER_POSTAL_CODE": "1425" }
-    },
-    "changomas": {
-      "command": "node",
-      "args": ["/home/box/ar-super-mcp/dist/cli.js", "changomas"]
     },
     "carrefour": {
       "command": "node",
-      "args": ["/home/box/ar-super-mcp/dist/cli.js", "carrefour"]
+      "args": ["<repo>/dist/cli.js", "carrefour"]
+    },
+    "disco": {
+      "command": "node",
+      "args": ["<repo>/dist/cli.js", "disco"]
+    },
+    "jumbo": {
+      "command": "node",
+      "args": ["<repo>/dist/cli.js", "jumbo"]
+    },
+    "vea": {
+      "command": "node",
+      "args": ["<repo>/dist/cli.js", "vea"]
+    },
+    "dia": {
+      "command": "node",
+      "args": ["<repo>/dist/cli.js", "dia"]
+    },
+    "changomas": {
+      "command": "node",
+      "args": ["<repo>/dist/cli.js", "changomas"]
     },
     "compare": {
       "command": "node",
-      "args": ["/home/box/ar-super-mcp/dist/cli.js", "compare"]
+      "args": ["<repo>/dist/cli.js", "compare"]
     }
   }
 }
 ```
 
-El servidor escribe el protocolo por stdout. Los logs van a stderr.
+Reemplazá `<repo>` por la ruta absoluta del clon.
+
+### Claude Desktop
+
+El mismo JSON va en el archivo de configuración de Claude Desktop (`claude_desktop_config.json`), dentro de `mcpServers`. Después de guardarlo, reiniciá la app.
+
+## Herramientas
+
+Cada cadena expone estas tools. `compare` solo tiene `compare_products` y `list_chains`.
+
+| Tool | Parámetros | Qué devuelve |
+| --- | --- | --- |
+| `search_products` | `query` (texto), `limit` (1–24, default 8), `postal_code`, `store_id` (sucursal Coto), `seller_id`, `sort` (`relevance`, `price_asc`, `price_desc`) | Productos con precio, promo, EAN y precio por unidad. `priceRange` es el mínimo y el máximo del resultado. |
+| `get_product` | `id` (id de la tienda, SKU o EAN), `postal_code`, `store_id`, `seller_id` | Un producto. |
+| `get_product_specs` | los mismos que `get_product` | Metros, rollos, kilos o litros con `specSource` y `confidence` (`verified`, `inferred`, `unknown`). |
+| `list_locations` | `postal_code`, `store_id` | CP activo y, si la cadena lo publica, sellers o sucursales. |
+| `set_location` | `postal_code`, `store_id`, `seller_id` | Guarda el CP o la sucursal para lo que sigue. |
+| `cart_add` | `product_id`, `quantity` | Suma al carrito local. |
+| `cart_update` | `product_id`, `quantity` | Cambia la cantidad. `0` saca el ítem. |
+| `cart_remove` | `product_id` | Saca un ítem. |
+| `cart_view` | — | El carrito. |
+| `cart_clear` | — | Lo vacía. |
+| `checkout_prepare` | — | Resumen y `confirmation_token`. No compra. |
+| `checkout_confirm` | `confirmation_token`, `confirm: true` | Valida el token y devuelve el link. No cobra. |
+| `compare_products` | `query`, `limit_per_store` (1–10), `postal_code`, `store_id` | Grupos por EAN, con `priceRange` del grupo y otro del resultado entero. |
+| `list_chains` | — | Cadenas conectadas y las que quedaron afuera. |
+
+Ejemplo abreviado de `search_products` con `query: "leche"`:
+
+```json
+{
+  "store": "carrefour",
+  "query": "leche",
+  "postalCode": "1425",
+  "priceRange": { "minPrice": 1890, "maxPrice": 4200 },
+  "products": [
+    {
+      "name": "Leche entera 1 l",
+      "brand": "La Serenisima",
+      "ean": "7790742363107",
+      "price": 2590,
+      "listPrice": 2590,
+      "currency": "ARS",
+      "available": true,
+      "priceRange": {
+        "sellingPrice": { "lowPrice": 2590, "highPrice": 2590 },
+        "listPrice": { "lowPrice": 2590, "highPrice": 2590 }
+      },
+      "unit": { "amount": 1, "unit": "l", "pricePerUnit": 2590, "label": "$2.590/l (1 l)" }
+    }
+  ]
+}
+```
+
+Si no hay stock y el catálogo manda precio 0, `price` y `listPrice` vienen `null` y `available` es `false`.
+
+## Variables de entorno
+
+Ninguna es obligatoria. No hay usuario ni contraseña.
+
+| Variable | Default | Para qué |
+| --- | --- | --- |
+| `AR_SUPER_POSTAL_CODE` | `1425` | CP de CABA para el precio |
+| `AR_SUPER_DATA_DIR` | `~/.ar-super-mcp` | Carritos y el CP elegido. Archivos en modo `0600` |
+| `AR_SUPER_MIN_INTERVAL_MS` | `350` | Pausa mínima entre pedidos al mismo sitio |
+| `AR_SUPER_CACHE_TTL_MS` | `180000` | Cache de búsquedas GET |
+| `COTO_STORE_ID` | `200` | Sucursal de precios de Coto |
+| `COTO_CONSTRUCTOR_KEY` | la clave pública del sitio | Por si Coto rota la clave de Constructor.io |
+| `HOST` | `127.0.0.1` | Solo con `--http` |
+| `PORT` | ver abajo | Solo con `--http` |
+
+`COTO_CONSTRUCTOR_KEY` es la clave pública que el frontend de coto.com.ar manda en claro. No es una credencial de cuenta.
 
 ## HTTP
 
-Streamable HTTP, sin sesión (el carrito vive en disco). Cada cadena escucha en su puerto:
+Además de stdio, cada cadena puede escuchar HTTP (`Streamable HTTP`). El carrito queda en disco.
 
 | Cadena | URL |
 | --- | --- |
@@ -120,56 +183,31 @@ Streamable HTTP, sin sesión (el carrito vive en disco). Cada cadena escucha en 
 | dia | `http://127.0.0.1:8787/mcp` |
 
 ```bash
-node dist/cli.js carrefour --http --port 8783
+node <repo>/dist/cli.js carrefour --http --port 8783
 ```
 
-Healthcheck: `GET /health`.
+`GET /health` responde si el proceso está arriba.
 
-En el cliente, el transporte es Streamable HTTP contra esa URL (`/mcp`).
+## Carrito
 
-## Herramientas de cada cadena
+- En ChangoMás, Carrefour, Jumbo, Disco, Vea y Día se arma un carrito anónimo de VTEX. El link es `https://<tienda>/checkout/?orderFormId=...#/cart`. Para pagar, la persona entra al sitio.
+- En Coto el carrito del sitio pide login. Acá el carrito es local y la confirmación devuelve un link por producto.
 
-- `search_products` — texto, límite, CP, sucursal Coto, orden.
-- `get_product` — id, SKU o EAN.
-- `list_locations` — CP y, si la tienda lo publica, sellers. En Coto, el directorio de sucursales (sin el código de precio) más el código de precios activo.
-- `set_location` — guarda CP o sucursal para lo que sigue.
-- `cart_add`, `cart_update`, `cart_remove`, `cart_view`, `cart_clear`.
-- `checkout_prepare` — resumen + `confirmation_token`. No compra.
-- `checkout_confirm` — pide `confirmation_token` y `confirm: true`. **No crea la orden ni cobra.** Devuelve el link del carrito o de cada producto.
+El token de confirmación dura 30 minutos, se usa una vez y se invalida si cambia el carrito.
 
-El comparador tiene `compare_products` y `list_chains`.
+## Limitaciones conocidas
 
-## Carrito y confirmación
-
-- **VTEX** (ChangoMás, Carrefour, Jumbo, Disco, Vea, Día): se crea un `orderForm` anónimo y se cargan los SKU. El link es `https://<tienda>/checkout/?orderFormId=...#/cart`. Para pagar, la persona inicia sesión en el sitio. No hace falta variable de login.
-- **Coto**: el carrito del sitio (`addOrRemoveItemToOrder`) exige estar logueado. Acá el carrito es local y `checkout_confirm` devuelve un link por producto (`https://www.coto.com.ar/productos/_/R-...`). Tampoco hay variables de usuario.
-
-El token dura 30 minutos, es de un solo uso y se invalida si cambia el carrito.
-
-## Precio por unidad y promos
-
-- Se calcula precio por kg, litro, metro o unidad. Los metros salen de la ficha de la cadena, del mismo EAN en otra cadena o de la misma marca y línea. No se inventa un largo por rollo. Si el gramaje dice 120 m y el nombre dice 4 u, el paquete queda en 120 m con 4 rollos y precio por rollo. `get_product_specs` devuelve cada valor con `specSource` y `confidence`.
-- Si una búsqueda genérica no trae nada, se reintenta sin acentos y en singular o plural. Si sigue vacía, se buscan marcas conocidas de esa categoría (papel higiénico, leche, yerba, aceite, arroz, fideos, detergente, jabón en polvo, pañales, café, azúcar, harina) y se deduplica por EAN. `matchedVia` y `fallbackQuery` dicen qué búsqueda respondió.
-- Cada producto trae `priceRange`. Si VTEX lo manda en null, se arma con el precio del seller. Un `listPrice` en centavos (Vea Fresh 214050) se pasa a pesos solo si queda en el mismo orden que el precio de venta.
-- En Jumbo, Disco y Vea el precio de góndola sale de `priceRange` de intelligent-search cuando existe. El producto trae `priceSource` con ese rango ya en pesos y el `Price` del seller.
-- En Coto el stock es `store_availability`. Estar en la lista de precios de una sucursal no alcanza: si la sucursal no está ahí, el producto queda sin stock y no gana el compare. Si además no hay precio sin impuestos, el precio indexado se marca como no confiable.
-- Un "Llevando 2 · 10%Dto" se calcula con la regla de la etiqueta (10% sobre el precio regular). Si el `discountPrice` de Constructor no coincide, no se usa.
-- Si el precio de lista es mayor que el de venta y ninguna promo lo explica, se agrega una promo `precio_rebajado` con el porcentaje.
-- Dos promos de cantidad en el mismo SKU (2x1 y 2da al 70%) no se suman. `bestEffectivePrice` es la mejor de las dos, por separado. "2da al 70%" es 70% de descuento en la segunda unidad: se paga el 30% de esa unidad y, llevando 2, el unitario queda en 65%. "3x2" es pagar 2 y llevar 3. "Llevando 2 a $1899 c/u" es un precio fijo por unidad y sí baja el precio efectivo.
-- Si un EAN está en el catálogo viejo de VTEX pero no en la búsqueda de la tienda para ese CP, queda sin stock y con precio no confiable. No gana el compare.
-- Banners como "Hasta 80% off" o Cyber Monday quedan con `affectsPrice: false` y no entran en el cálculo. El descuento de tarjeta tampoco baja el precio de góndola.
-- La comparación junta por EAN. Si el EAN está en alguna cadena y no entró en el top de otra, se busca por EAN y se muestra igual (sin stock si no se puede comprar).
-- Un precio menor al 50% de la mediana del grupo se marca outlier y no gana la comparación.
-
-## Límites por cadena
-
-- El stock `99999` de Cencosud es un tope del seller principal, no la existencia de una sucursal. `stockReliable` viene en `false`.
-- Jumbo/Disco/Vea a veces rechazan `/api/checkout/pub/regions`. Igual se pide `POST /api/sessions` con el CP, y eso sí mueve el precio.
-- Carrefour, Día y ChangoMás publican sellers por CP. El nombre a veces es el id interno (`carrefourar0026`, `ardiaprod1080`).
-- Coto: el código de precios default es `200`. El listado de sucursales del sitio trae nombre y dirección, no ese código. Otros códigos aparecen en `availableStoreIds` de cada producto.
-- Día hay que pegarle a `diaonline.supermercadosdia.com.ar`. `diaonline.com.ar` redirige y puede duplicar la barra.
-- `changomas.com.ar` no es el checkout. La tienda online es Más Online (`masonline.com.ar`).
-- Hay cache y una pausa por host. No se saltean captchas. Si una cadena responde 429 o 5xx, se reintenta una vez.
+- El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false`.
+- Esas tres cadenas a veces rechazan el endpoint de regiones. Igual se pide la sesión con el CP, y eso mueve el precio.
+- El `listPrice` de Jumbo, Disco y Vea a veces llega en centavos y sin IVA. Se pasa a pesos con IVA y nunca queda debajo del precio de venta.
+- Si una búsqueda genérica no trae nada, se reintenta sin acentos y, solo en algunos productos, en singular o plural. Si sigue vacía, se buscan marcas conocidas de esa categoría. `matchedVia` y `fallbackQuery` dicen qué búsqueda respondió.
+- Dos ofertas con el mismo EAN pero otra marca y otro nombre no se comparan como si fueran el mismo producto.
+- Si las cadenas no declaran la misma unidad, `comparableUnit` queda `null` y el grupo trae una alerta. No se inventa un largo de rollo.
+- Coto: el código de precios por defecto es `200`. El listado de sucursales trae nombre y dirección, no ese código.
+- Día responde en `diaonline.supermercadosdia.com.ar`.
+- ChangoMás online es Más Online (`masonline.com.ar`). `changomas.com.ar` no es el checkout.
+- Quedaron afuera Toledo, La Anónima, Cooperativa Obrera, Mercado Libre y Farmacity: no cubren CABA/AMBA con una API pública de supermercado, o no son supermercado.
+- Hay cache y una pausa por sitio. Si una cadena responde 429 o 5xx, se reintenta una vez.
 
 ## Tests
 
@@ -179,8 +217,8 @@ npm run smoke
 npm run smoke -- yerba
 ```
 
-`npm test` usa fixtures y no sale a la red. `npm run smoke` hace una búsqueda real de "leche" (o el argumento) en cada cadena. Sale con código 1 solo si fallan Coto, ChangoMás o Carrefour.
+`npm test` no sale a la red. `npm run smoke` busca "leche" (o el texto que le pases) en cada cadena. Sale con código 1 solo si fallan Coto, ChangoMás o Carrefour.
 
-## Qué no hace
+## Licencia
 
-No guarda tarjetas, no manda usuario y contraseña, no llama al gateway de pago y no da de alta una orden. El asistente tiene que mostrar el resumen y esperar un sí antes de `checkout_confirm`.
+MIT. Copyright (c) 2026 Ignacio Mieites. Ver [LICENSE](LICENSE).

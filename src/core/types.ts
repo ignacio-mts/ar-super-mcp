@@ -62,6 +62,12 @@ export interface PriceRange {
   listPrice: PriceBand;
 }
 
+/** Mínimo y máximo de un conjunto de precios de góndola. */
+export interface SetPriceRange {
+  minPrice: number;
+  maxPrice: number;
+}
+
 export interface SpecFact {
   value: number;
   confidence: SpecConfidence;
@@ -85,8 +91,9 @@ export interface Product {
   ean?: string;
   url: string;
   imageUrl?: string;
-  price: number;
-  listPrice: number;
+  /** null cuando no hay precio de góndola (sin stock y el catálogo manda 0). */
+  price: number | null;
+  listPrice: number | null;
   currency: "ARS";
   /** priceRange de VTEX o el precio crudo de la fuente, en pesos. */
   priceSource?: PriceSource;
@@ -124,6 +131,8 @@ export interface SearchResult {
   postalCode?: string;
   pricingStoreId?: string;
   note?: string;
+  /** Mínimo y máximo de los precios publicados en esta búsqueda. */
+  priceRange?: SetPriceRange;
   /** original, una variante de acentos o plural, o una marca de la categoría. */
   matchedVia?: "original" | "variant" | "brand";
   /** Texto que sí devolvió resultados, cuando no fue la búsqueda original. */

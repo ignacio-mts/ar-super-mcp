@@ -104,7 +104,25 @@ function unique(values: string[]): string[] {
   return out;
 }
 
-/** Variantes de acentos y de singular/plural. No repite la búsqueda original. */
+/** Solo estas palabras se pasan a plural. El resto no: "cocina" no es "cocinas". */
+const PLURAL_HEADS = new Set([
+  "leche",
+  "yerba",
+  "fideo",
+  "arroz",
+  "aceite",
+  "detergente",
+  "panal",
+  "cafe",
+  "azucar",
+  "harina",
+  "gaseosa",
+  "yogur",
+]);
+
+const QUERY_STOP = new Set(["para", "con", "sin", "del", "las", "los", "una", "uno", "por"]);
+
+/** Variantes de acentos y, si corresponde, singular. No pluraliza a ciegas. */
 export function queryVariants(query: string): string[] {
   const trimmed = query.trim().replace(/\s+/g, " ");
   const plain = stripAccents(trimmed);
@@ -112,15 +130,27 @@ export function queryVariants(query: string): string[] {
   if (plain.toLowerCase() !== trimmed.toLowerCase()) variants.push(plain);
   const words = plain.split(/\s+/).filter(Boolean);
   if (!words.length) return unique(variants);
-  const last = words[words.length - 1];
-  let flipped = last;
+  const last = words[words.length - 1].toLowerCase();
+  let flipped: string | undefined;
   if (/(ces|nes|les|res)$/.test(last) && last.length > 4) flipped = last.slice(0, -2);
-  else if (last.endsWith("s") && last.length > 3) flipped = last.slice(0, -1);
-  else flipped = `${last}s`;
+  else if (last.endsWith("s") && last.length > 4) flipped = last.slice(0, -1);
+  else if (PLURAL_HEADS.has(last)) flipped = `${last}s`;
+  if (!flipped) return unique(variants);
   words[words.length - 1] = flipped;
-  const plural = words.join(" ");
-  if (plural.toLowerCase() !== trimmed.toLowerCase() && plural.toLowerCase() !== plain.toLowerCase()) variants.push(plural);
+  const next = words.join(" ");
+  if (next.toLowerCase() !== trimmed.toLowerCase() && next.toLowerCase() !== plain.toLowerCase()) variants.push(next);
   return unique(variants);
+}
+
+/** Una servilleta no es un rollo de cocina, aunque la búsqueda deformada la traiga. */
+export function relevantToQuery(product: Product, query: string): boolean {
+  const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
+  const asked = normalizeQuery(query);
+  if (/\brollo\b/.test(asked) && /servillet/.test(name) && !/servillet/.test(asked)) return false;
+  if (/papel higien/.test(asked) && /servillet/.test(name)) return false;
+  const tokens = asked.split(" ").filter((token) => token.length > 3 && !QUERY_STOP.has(token));
+  if (!tokens.length) return true;
+  return tokens.some((token) => name.includes(token));
 }
 
 export function categoryFor(query: string): CategoryBrands | undefined {
@@ -159,7 +189,7 @@ export async function searchWithFallback(
   if (original.length) return { products: original.slice(0, limit), matchedVia: "original" };
 
   for (const variant of queryVariants(query)) {
-    const rows = await run(variant, limit);
+    const rows = (await run(variant, limit)).filter((product) => relevantToQuery(product, query));
     if (!rows.length) continue;
     return {
       products: rows.slice(0, limit).map((product) => ({ ...product, matchedVia: "variant" as const, fallbackQuery: variant })),

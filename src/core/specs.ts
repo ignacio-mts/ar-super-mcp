@@ -112,6 +112,14 @@ interface LooseFact extends SpecFact {
   attribute: "meters" | "rolls" | "metersPerRoll" | "statedMeters" | "kilograms" | "liters";
 }
 
+function countIn(text: string | undefined): number | undefined {
+  if (!text) return undefined;
+  const match = text.match(/(\d+(?:[.,]\d+)?)/);
+  if (!match) return undefined;
+  const value = Number(match[1].replace(",", "."));
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 function factsFrom(candidate: SpecCandidate): LooseFact[] {
   const facts: LooseFact[] = [];
   const factor = sheetNumber(candidate.sheet, "Gramaje factor de conversión");
@@ -124,7 +132,42 @@ function factsFrom(candidate: SpecCandidate): LooseFact[] {
       specSource: `${candidate.store}:Gramaje factor de conversión`,
     });
   }
+  const sheetRolls = countIn(candidate.sheet["Cantidad de rollos por pack"]);
+  if (sheetRolls != null && sheetRolls >= 2 && sheetRolls <= 80) {
+    facts.push({
+      attribute: "rolls",
+      value: sheetRolls,
+      confidence: "verified",
+      specSource: `${candidate.store}:Cantidad de rollos por pack`,
+    });
+  }
+  const sheetEach = countIn(candidate.sheet["Cantidad de metros por rollo"]);
+  if (sheetEach != null && sheetEach >= 4 && sheetEach <= 400) {
+    facts.push({
+      attribute: "metersPerRoll",
+      value: sheetEach,
+      confidence: "verified",
+      specSource: `${candidate.store}:Cantidad de metros por rollo`,
+    });
+  }
+  const medida = candidate.sheet["UnidaddeMedida"];
+  const medidaPack = medida ? parsePackSize(medida) : null;
   const parsed = parsePackSize(candidate.name);
+  if (medidaPack && (medidaPack.unit === "kg" || medidaPack.unit === "l")) {
+    const agrees =
+      parsed != null &&
+      parsed.unit === medidaPack.unit &&
+      Math.abs(parsed.amount - medidaPack.amount) / Math.max(medidaPack.amount, 0.001) <= 0.05;
+    const bareOne = medidaPack.amount === 1 && parsed != null && !agrees;
+    if (!bareOne) {
+      facts.push({
+        attribute: medidaPack.unit === "kg" ? "kilograms" : "liters",
+        value: agrees && parsed ? parsed.amount : medidaPack.amount,
+        confidence: "verified",
+        specSource: `${candidate.store}:UnidaddeMedida`,
+      });
+    }
+  }
   if (!parsed) return facts;
   if (parsed.rolls && parsed.rolls >= 2) {
     facts.push({ attribute: "rolls", value: parsed.rolls, confidence: "inferred", specSource: `${candidate.store}:nombre` });
@@ -181,10 +224,20 @@ export function resolveSpecs(subject: SpecCandidate, sameEan: SpecCandidate[] = 
   const peerRolls = first(ean, "rolls") || first(line, "rolls");
   const peerMeters = first(ean, "meters") || first(line, "meters");
   const rollsMatch = !ownRolls || !peerRolls || ownRolls.value === peerRolls.value;
+  const verifiedEach = own.find((fact) => fact.attribute === "metersPerRoll" && fact.confidence === "verified");
+  const verifiedRolls = own.find((fact) => fact.attribute === "rolls" && fact.confidence === "verified");
   let meters: SpecFact | undefined = first(own, "meters") || (rollsMatch ? peerMeters : undefined);
   let rolls: SpecFact | undefined = ownRolls || peerRolls;
-  let metersPerRoll: SpecFact | undefined =
-    first(own, "metersPerRoll") || (rollsMatch ? first(ean, "metersPerRoll") || first(line, "metersPerRoll") : undefined);
+  if (verifiedEach && verifiedRolls) {
+    meters = {
+      value: verifiedEach.value * verifiedRolls.value,
+      confidence: "verified",
+      specSource: `${verifiedEach.specSource}*${verifiedRolls.specSource}`,
+    };
+    rolls = verifiedRolls;
+  }
+  // Primero la ficha propia y el derivado de esa ficha. Un par de otra cadena no pisa esa fuente.
+  let metersPerRoll: SpecFact | undefined = first(own, "metersPerRoll");
   const stated = first(own, "statedMeters");
 
   if (meters && stated) {
@@ -202,18 +255,27 @@ export function resolveSpecs(subject: SpecCandidate, sameEan: SpecCandidate[] = 
     const each = meters.value / rolls.value;
     const whole = Math.round(each);
     if (whole >= 4 && whole <= 400 && Math.abs(each - whole) < 0.05) {
+      const bothFromSheet = meters.confidence === "verified" && rolls.confidence === "verified";
       metersPerRoll = {
         value: whole,
-        confidence: "inferred",
-        specSource: `derivado:${meters.specSource}/${rolls.specSource}`,
+        confidence: bothFromSheet ? "verified" : "inferred",
+        specSource: bothFromSheet
+          ? `${meters.specSource}*${rolls.specSource}`
+          : `derivado:${meters.specSource}/${rolls.specSource}`,
       };
     }
   }
+  if (!metersPerRoll && rollsMatch) {
+    metersPerRoll = first(ean, "metersPerRoll") || first(line, "metersPerRoll");
+  }
   if (!meters && metersPerRoll && rolls) {
+    const bothFromSheet = metersPerRoll.confidence === "verified" && rolls.confidence === "verified";
     meters = {
       value: metersPerRoll.value * rolls.value,
-      confidence: "inferred",
-      specSource: `derivado:${metersPerRoll.specSource}*${rolls.specSource}`,
+      confidence: bothFromSheet ? "verified" : "inferred",
+      specSource: bothFromSheet
+        ? `${metersPerRoll.specSource}*${rolls.specSource}`
+        : `derivado:${metersPerRoll.specSource}*${rolls.specSource}`,
     };
   }
   if (!meters && stated && !rolls) {
@@ -258,7 +320,14 @@ export function unitFromSpecs(specs: ProductSpecs, price: number): UnitPrice | u
   if (specs.rolls && specs.rolls.value >= 2) {
     const unit = unitPriceFromPack(`${specs.rolls.value} unidades`, price);
     if (!unit) return undefined;
-    return { ...unit, confidence: specs.rolls.confidence, specSource: specs.rolls.specSource };
+    const rolls = specs.rolls.value;
+    return {
+      ...unit,
+      rolls,
+      pricePerRoll: Math.round((price / rolls) * 100) / 100,
+      confidence: specs.rolls.confidence,
+      specSource: specs.rolls.specSource,
+    };
   }
   if (specs.kilograms && specs.kilograms.value > 0) {
     const unit = unitPriceFromPack(`${specs.kilograms.value} kg`, price);
@@ -284,7 +353,7 @@ export function candidateFromProduct(product: Product): SpecCandidate {
 }
 
 export function applySpecs(product: Product, specs: ProductSpecs): Product {
-  const unit = unitFromSpecs(specs, product.price) || product.unit;
+  const unit = unitFromSpecs(specs, product.price ?? 0) || product.unit;
   return { ...product, specs, ...(unit ? { unit } : {}) };
 }
 
