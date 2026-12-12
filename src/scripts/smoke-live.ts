@@ -4,9 +4,8 @@ import { BASKET_QUERIES } from "../harness/basket.js";
 import { repoRoot } from "../harness/paths.js";
 import { checkCompare, checkSearch, type Violation } from "../invariants/check.js";
 import { priceSpan } from "../core/money.js";
-import { priceUnlessUnrelated } from "../core/fallback.js";
 import type { SearchResult } from "../core/types.js";
-import { groupOffers } from "../stores/compare.js";
+import { groupOffers, priceInGroupRange } from "../stores/compare.js";
 import { allStores } from "../stores/registry.js";
 import { PoliteClient, useHttpClient } from "../core/http.js";
 
@@ -43,7 +42,7 @@ for (const query of BASKET_QUERIES) {
     }),
   );
   const groups = groupOffers(results);
-  const root = priceSpan(groups.flatMap((group) => group.offers.map((offer) => (offer.outlier ? null : priceUnlessUnrelated(offer.product)))));
+  const root = priceSpan(groups.flatMap((group) => group.offers.map((offer) => priceInGroupRange(offer, group))));
   const compareViolations = checkCompare(query, groups, root);
   if (compareViolations.length) {
     rows.push({ query, store: "compare", products: groups.length, violations: compareViolations });

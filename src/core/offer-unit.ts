@@ -268,11 +268,19 @@ function massPackExplains(name: string, consensus: number): boolean {
   return false;
 }
 
+/** El nombre trae kilos o litros. "6 uni" es un conteo, no un peso. */
+export function nameHasExplicitMeasure(name: string): boolean {
+  const parsed = parsePackSize(name);
+  return parsed?.unit === "kg" || parsed?.unit === "l";
+}
+
 /**
  * El consenso solo completa un tamaño que falta, un 1 kg/l de ficha o menos de 5 g.
  * Si el nombre ya dice 473 ml, no se lo reemplaza por el six-pack del mismo EAN.
+ * Un conteo suelto (un, uni, unidades, u) no es ese tamaño: la mayoría puede completarlo.
  */
 export function explicitSizeBlocksConsensus(name: string, published: number, unit: "kg" | "l", consensus: number): boolean {
+  if (!nameHasExplicitMeasure(name)) return false;
   const parsed = parsePackSize(name);
   if (!parsed || parsed.unit !== unit || !(parsed.amount > 0) || !(published > 0)) return false;
   if (!near(parsed.amount, published)) return false;

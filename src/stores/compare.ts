@@ -1,5 +1,5 @@
 import { applyQueryRelevance, headMatchesQuery, normalizeQuery, priceUnlessUnrelated, productHead, productSubtype } from "../core/fallback.js";
-import { explicitSizeBlocksConsensus } from "../core/offer-unit.js";
+import { explicitSizeBlocksConsensus, nameHasExplicitMeasure } from "../core/offer-unit.js";
 import { containerCount, farFromMedian, normalizePostal, parsePackSize, priceSpan, round2, unitPriceFromFactor } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
@@ -143,14 +143,38 @@ function applySizeConsensus(group: CompareGroup): void {
     offer.alert = note;
     group.alerts.push(`${offer.storeName}: ${note}`);
   };
+  const adoptConsensus = (offer: CompareOffer, count: number | undefined) => {
+    const price = offer.product.price;
+    if (!(price != null && price > 0)) return;
+    const next = unitPriceFromFactor(consensus, unit, price);
+    if (!next) return;
+    const note = count
+      ? `Consenso de EAN: el nombre trae ${count} un y no un peso ni un volumen. Se compara con ${round2(consensus)} ${unit} de las otras cadenas.`
+      : `Consenso de EAN: el nombre no trae peso ni volumen. Se compara con ${round2(consensus)} ${unit} de las otras cadenas.`;
+    const alerts = (offer.product.alerts ?? []).filter((alert) => !/menos de 5 g/i.test(alert));
+    offer.product = {
+      ...offer.product,
+      unit: { ...next, confidence: "inferred", specSource: "ean:consenso" },
+      ...(alerts.length ? { alerts } : {}),
+    };
+    if (!alerts.length) delete offer.product.alerts;
+    offer.alert = note;
+    group.alerts.push(`${offer.storeName}: ${note}`);
+  };
   for (const row of measured) apply(row.offer, row.amount);
   // El descarte de menos de 5 g ya sacó la unidad. El consenso la repone si las otras cadenas cierran.
+  // Un conteo suelto ("6 uni") no es un peso: la mayoría le pone el kg o el litro y el conteo queda en el nombre.
   for (const offer of group.offers) {
     const current = offer.product.unit;
     if (current && (current.unit === "kg" || current.unit === "l") && current.amount > 0) continue;
+    if (current && current.unit !== "un") continue;
     const parsed = parsePackSize(offer.product.name);
-    if (!parsed || parsed.unit !== unit || !(parsed.amount > 0)) continue;
-    apply(offer, parsed.amount);
+    if (nameHasExplicitMeasure(offer.product.name)) {
+      if (!parsed || parsed.unit !== unit || !(parsed.amount > 0)) continue;
+      apply(offer, parsed.amount);
+      continue;
+    }
+    adoptConsensus(offer, parsed?.unit === "un" ? parsed.amount : undefined);
   }
 }
 
@@ -218,12 +242,59 @@ function median(values: number[]): number {
 }
 
 /**
- * Único lugar que decide qué precio entra a un rango.
- * Un grupo no relacionado no aporta. El outlier de la búsqueda no se hereda:
- * compare lo vuelve a juzgar y lo marca en la oferta.
+ * Tamaño en común del grupo: la unidad con más ofertas y, adentro, el cluster mayor.
+ * Sin mayoría estricta no hay tamaño común y el rango sigue mirando el precio de góndola.
  */
-function inPriceRange(offer: CompareOffer): number | null {
-  if (offer.outlier) return null;
+function commonMeasure(group: CompareGroup): { unit: BaseUnit; amount: number } | null {
+  const rows = group.offers.flatMap((offer) => {
+    const unit = offer.product.unit;
+    if (!usablePrice(offer) || offer.product.unrelated || !unit || !(unit.amount > 0)) return [];
+    return [{ unit: unit.unit, amount: unit.amount }];
+  });
+  if (rows.length < 2) return null;
+  const byUnit = new Map<BaseUnit, number[]>();
+  for (const row of rows) {
+    const list = byUnit.get(row.unit) ?? [];
+    list.push(row.amount);
+    byUnit.set(row.unit, list);
+  }
+  let bestUnit: BaseUnit | null = null;
+  let bestCount = 0;
+  let tied = false;
+  for (const [kind, amounts] of byUnit) {
+    if (amounts.length > bestCount) {
+      bestUnit = kind;
+      bestCount = amounts.length;
+      tied = false;
+    } else if (amounts.length === bestCount) tied = true;
+  }
+  if (!bestUnit || tied) return null;
+  const amounts = byUnit.get(bestUnit) ?? [];
+  const clusters = clusterSizes(amounts).sort((a, b) => b.length - a.length);
+  const winner = clusters[0];
+  const runner = clusters[1];
+  if (!winner || winner.length < 2 || (runner && winner.length <= runner.length)) return null;
+  return { unit: bestUnit, amount: median(winner) };
+}
+
+function sharesGroupMeasure(offer: CompareOffer, group: CompareGroup): boolean {
+  const common = commonMeasure(group);
+  if (!common) return true;
+  const unit = offer.product.unit;
+  if (!unit || unit.unit !== common.unit || !(unit.amount > 0)) return false;
+  const low = Math.min(unit.amount, common.amount);
+  const high = Math.max(unit.amount, common.amount);
+  return low > 0 && high / low <= 1.25;
+}
+
+/**
+ * Único lugar que decide qué precio entra a un rango.
+ * Un outlier, o una oferta con otra unidad o otro tamaño que el del grupo, no entra.
+ * Un grupo no relacionado no aporta.
+ */
+export function priceInGroupRange(offer: CompareOffer, group: CompareGroup): number | null {
+  if (offer.outlier || offer.product.outlier) return null;
+  if (!sharesGroupMeasure(offer, group)) return null;
   return priceUnlessUnrelated(offer.product);
 }
 
@@ -289,9 +360,9 @@ function publishGroupRange(group: CompareGroup): void {
     delete group.cheapest;
     return;
   }
-  const eligible = group.offers.filter((offer) => usablePrice(offer) && !offer.outlier && !offer.product.unrelated);
+  const eligible = group.offers.filter((offer) => priceInGroupRange(offer, group) != null);
   const ranked = eligible.slice().sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
-  group.priceRange = priceSpan(group.offers.map(inPriceRange));
+  group.priceRange = priceSpan(group.offers.map((offer) => priceInGroupRange(offer, group)));
   const best = ranked[0];
   if (best && best.product.price != null) {
     group.cheapest = {
@@ -526,7 +597,7 @@ export async function compareSearch(
         : `${result.storeName}: sin resultados para "${query}". Se usó "${result.fallbackQuery}".`,
     );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
-  const priceRange = priceSpan(groups.flatMap((group) => group.offers.map(inPriceRange)));
+  const priceRange = priceSpan(groups.flatMap((group) => group.offers.map((offer) => priceInGroupRange(offer, group))));
   return {
     query,
     postalCode,

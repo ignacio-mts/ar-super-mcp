@@ -2,7 +2,7 @@ import { headMatchesQuery, priceUnlessUnrelated, productHead } from "../core/fal
 import { consensusOverrodeExplicitName } from "../core/offer-unit.js";
 import { containerCount, countTimesMass, detachedMassCount, parsePackSize, pieceCountBesideSize, priceSpan } from "../core/money.js";
 import type { Product, SearchResult, SetPriceRange } from "../core/types.js";
-import type { CompareGroup } from "../stores/compare.js";
+import { priceInGroupRange, type CompareGroup, type CompareOffer } from "../stores/compare.js";
 
 export interface Violation {
   code: string;
@@ -338,10 +338,31 @@ export function checkCompare(
         });
       }
     }
+    const range = group.priceRange;
+    if (range) {
+      const shelf = (offer: CompareOffer): number | null => {
+        const price = offer.product.price;
+        if (!(price != null && price > 0) || !offer.product.available || offer.product.priceReliable === false || offer.product.unrelated) {
+          return null;
+        }
+        return price;
+      };
+      for (const edge of [range.minPrice, range.maxPrice]) {
+        const atEdge = group.offers.filter((offer) => {
+          const price = shelf(offer);
+          return price != null && Math.abs(price - edge) < 0.01;
+        });
+        if (atEdge.length > 0 && atEdge.every((offer) => offer.outlier || offer.product.outlier)) {
+          out.push({
+            code: "outlier-sets-range",
+            name: group.name,
+            detail: `Una oferta marcada como outlier fija el precio $${edge} del rango del grupo.`,
+          });
+        }
+      }
+    }
   }
-  const expected = priceSpan(
-    groups.flatMap((group) => group.offers.map((offer) => (offer.outlier ? null : priceUnlessUnrelated(offer.product)))),
-  );
+  const expected = priceSpan(groups.flatMap((group) => group.offers.map((offer) => priceInGroupRange(offer, group))));
   const published = root ?? null;
   const same =
     (published == null && expected == null) ||
