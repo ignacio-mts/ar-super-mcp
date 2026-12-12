@@ -1,13 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PoliteClient, useHttpClient } from "../core/http.js";
 import { BASKET_QUERIES } from "../harness/basket.js";
 import { repoRoot } from "../harness/paths.js";
 import { checkCompare, checkSearch, type Violation } from "../invariants/check.js";
-import { priceSpan } from "../core/money.js";
 import type { SearchResult } from "../core/types.js";
-import { groupOffers, priceInGroupRange } from "../stores/compare.js";
+import { groupByEan } from "../stores/compare.js";
 import { allStores } from "../stores/registry.js";
-import { PoliteClient, useHttpClient } from "../core/http.js";
 
 useHttpClient(new PoliteClient({ minIntervalMs: 180, cacheTtlMs: 0, timeoutMs: 25_000 }));
 
@@ -41,11 +40,9 @@ for (const query of BASKET_QUERIES) {
       }
     }),
   );
-  const groups = groupOffers(results);
-  const root = priceSpan(groups.flatMap((group) => group.offers.map((offer) => priceInGroupRange(offer, group))));
-  const compareViolations = checkCompare(query, groups, root);
+  const compareViolations = checkCompare(groupByEan(results));
   if (compareViolations.length) {
-    rows.push({ query, store: "compare", products: groups.length, violations: compareViolations });
+    rows.push({ query, store: "compare", products: results.length, violations: compareViolations });
   }
 }
 
@@ -59,6 +56,7 @@ const violations = rows.flatMap((row) =>
     return [item];
   }),
 );
+const errors = rows.filter((row) => row.error);
 const byCode = new Map<string, number>();
 for (const violation of violations) byCode.set(violation.code, (byCode.get(violation.code) ?? 0) + 1);
 
@@ -66,18 +64,23 @@ const lines = [
   "# smoke:live",
   "",
   `Búsquedas: ${BASKET_QUERIES.length} en ${stores.length} cadenas.`,
-  `Violaciones: ${violations.length}.`,
+  `El precio publicado se compara con el número leído del payload (priceSource).`,
+  `listPrice tiene que estar en pesos, en la misma escala que price, y en Jumbo, Disco y Vea coincidir con PriceWithoutDiscount.`,
+  `Violaciones: ${violations.length}. Cadenas que no respondieron: ${errors.length}.`,
   "",
   "## Por código",
   "",
   ...[...byCode.entries()].sort((a, b) => b[1] - a[1]).map(([code, count]) => `- ${code}: ${count}`),
+  "",
+  "## Errores del sitio",
+  "",
+  ...(errors.length ? errors.map((row) => `- ${row.query} / ${row.store}: ${row.error}`) : ["- Ninguno."]),
   "",
   "## Detalle",
   "",
 ];
 const printed = new Set<string>();
 for (const row of rows) {
-  if (row.error) lines.push(`- ${row.query} / ${row.store}: ERROR ${row.error}`);
   for (const violation of row.violations) {
     const line = `- ${row.query} / ${violation.store || row.store} / ${violation.code}: ${violation.name || ""} ${violation.detail}`.trim();
     if (printed.has(line)) continue;
@@ -89,6 +92,6 @@ for (const row of rows) {
 const reports = join(repoRoot(), "reports");
 mkdirSync(reports, { recursive: true });
 writeFileSync(join(reports, "smoke-live.md"), `${lines.join("\n")}\n`);
-writeFileSync(join(reports, "smoke-live.json"), `${JSON.stringify({ violations, rows }, null, 2)}\n`);
-console.log(lines.slice(0, 24).join("\n"));
+writeFileSync(join(reports, "smoke-live.json"), `${JSON.stringify({ violations, errors, rows }, null, 2)}\n`);
+console.log(lines.slice(0, 28).join("\n"));
 if (violations.length) process.exit(1);

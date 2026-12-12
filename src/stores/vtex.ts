@@ -1,38 +1,19 @@
-import { httpClient } from "../core/http.js";
-import { applyQueryRelevance, markUnitPriceOutliers, priceUnlessUnrelated, searchWithFallback } from "../core/fallback.js";
-import {
-  combineUnitPrices,
-  fromCents,
-  nameSaysApproximate,
-  normalizePostal,
-  normalizeShelfPrices,
-  pesosFromMaybeCents,
-  nameSaysPerKilo,
-  nameSaysPackage,
-  parsePackSize,
-  priceSpan,
-  publishPrice,
-  round2,
-  isPlaceholderMeasure,
-  sanePackUnit,
-  unitPriceFromFactor,
-  unitPricePerKilo,
-} from "../core/money.js";
-import { preferExplicitName, resolveOfferUnit } from "../core/offer-unit.js";
-import { resolveSpecs, specSheetFromVtex, unitFromSpecs } from "../core/specs.js";
-import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "../core/promos.js";
+import { StoreRequestError, httpClient } from "../core/http.js";
+import { fromCents, normalizePostal, parseMoney, priceSpan, publishPrice, round2 } from "../core/money.js";
+import { nameSizeFields } from "../core/name-size.js";
+import { promosFromVtexProduct } from "../core/promos.js";
 import type {
   Cart,
   LocationOption,
-  PriceRange,
   PriceSource,
   Product,
   RemoteQuote,
   SearchResult,
+  SiteRaw,
+  SiteUnitPrice,
   SortOrder,
   StoreAdapter,
   StoreContext,
-  UnitPrice,
 } from "../core/types.js";
 
 export interface VtexConfig {
@@ -49,28 +30,26 @@ interface Segment {
 }
 
 const segments = new Map<string, { expires: number; value: Segment | null }>();
+const RAW_KEY = /gramaje|unidad|precio|contenido|medida|formato/i;
 
 export function clearVtexSegmentCache(): void {
   segments.clear();
 }
 
-function specString(product: Record<string, unknown>, key: string): string | undefined {
-  const value = product[key];
+function firstString(value: unknown): string | undefined {
   if (Array.isArray(value)) {
     const first = value[0];
     if (first != null && typeof first !== "object") return String(first);
-  } else if (value != null && typeof value !== "object") {
-    return String(value);
+    return undefined;
   }
-  const props = product.properties;
-  if (!Array.isArray(props)) return undefined;
-  const hit = props.find((entry) => {
-    const row = entry as { name?: unknown };
-    return String(row?.name || "").toLowerCase() === key.toLowerCase();
-  }) as { values?: unknown } | undefined;
-  const values = hit?.values;
-  if (Array.isArray(values) && values[0] != null) return String(values[0]);
+  if (value != null && typeof value !== "object") return String(value);
   return undefined;
+}
+
+function positive(value: unknown): number | undefined {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed) || !(parsed > 0)) return undefined;
+  return round2(parsed);
 }
 
 function decodeSegment(token: string): { channel?: string; regionId?: string } {
@@ -103,6 +82,144 @@ function pickItem(items: Record<string, unknown>[], matchId?: string): Record<st
   return pool.find((item) => ((item.sellers as Record<string, unknown>[]) || []).some(sellerInStock)) || pool[0];
 }
 
+function rangeSide(raw: Record<string, unknown>, key: "sellingPrice" | "listPrice"): { low?: number; high?: number } {
+  const range = raw.priceRange;
+  if (!range || typeof range !== "object") return {};
+  const side = (range as Record<string, unknown>)[key];
+  if (!side || typeof side !== "object") return {};
+  const low = Number((side as Record<string, unknown>).lowPrice);
+  const high = Number((side as Record<string, unknown>).highPrice);
+  return {
+    ...(Number.isFinite(low) && low > 0 ? { low } : {}),
+    ...(Number.isFinite(high) && high > 0 ? { high } : {}),
+  };
+}
+
+/** Jumbo, Disco y Vea. En esas tres, ListPrice y priceRange.listPrice están en centavos. */
+const LIST_PRICE_IN_CENTS = new Set(["jumbo", "disco", "vea"]);
+
+/**
+ * Precio de góndola, en pesos en todas las cadenas: priceRange.sellingPrice.lowPrice
+ * si viene, y si no commertialOffer.Price. No se divide.
+ *
+ * Precio de lista:
+ * - Jumbo, Disco y Vea: priceRange.listPrice y commertialOffer.ListPrice están en centavos
+ *   (303000 en el payload es $3030 en el sitio) y no se publican. El de la góndola es
+ *   commertialOffer.PriceWithoutDiscount cuando ya está en pesos y no queda debajo del
+ *   precio. Si falta, ListPrice se divide por 100 (escala fija de ese campo). Si ese
+ *   resultado también queda debajo, el sitio no muestra una lista menor y se publica
+ *   el precio de góndola.
+ * - Las demás cadenas: priceRange.listPrice.lowPrice, o si no ListPrice, ya en pesos.
+ *
+ * unit/scale normalization of a single field so it matches what the site displays is allowed;
+ * cross-field or cross-chain inference is not.
+ */
+export function readVtexShelf(
+  raw: Record<string, unknown>,
+  offer: Record<string, unknown>,
+  storeId: string,
+): { price: number | null; listPrice: number | null; priceSource: PriceSource } {
+  const sell = rangeSide(raw, "sellingPrice");
+  const listSide = rangeSide(raw, "listPrice");
+  const offerPrice = positive(offer.Price);
+  const offerListPrice = positive(offer.ListPrice);
+  const withoutDiscount = positive(offer.PriceWithoutDiscount);
+  const fromRange = sell.low != null;
+  const selling = fromRange ? positive(sell.low) : offerPrice;
+  const cencosud = LIST_PRICE_IN_CENTS.has(storeId);
+  const list = cencosud
+    ? cencosudListPesos(selling, listSide.low, offerListPrice, withoutDiscount)
+    : listSide.low != null
+      ? positive(listSide.low)
+      : offerListPrice;
+  const priceSource: PriceSource = {
+    source: fromRange ? "priceRange" : "commercialOffer",
+    ...(selling != null ? { sellingPrice: selling } : {}),
+    ...(list != null ? { listPrice: list } : {}),
+    ...(offerPrice != null ? { offerPrice } : {}),
+    ...(offerListPrice != null ? { offerListPrice } : {}),
+    ...(cencosud && withoutDiscount != null ? { priceWithoutDiscount: withoutDiscount } : {}),
+    ...(sell.high != null ? { highSellingPrice: round2(sell.high) } : {}),
+    ...(!cencosud && listSide.high != null ? { highListPrice: round2(listSide.high) } : {}),
+  };
+  return { price: publishPrice(selling ?? 0), listPrice: publishPrice(list ?? 0), priceSource };
+}
+
+/**
+ * Lista que muestra Jumbo, Disco o Vea, en pesos.
+ * PriceWithoutDiscount es el campo de la góndola, salvo que venga en centavos
+ * (más de 10 veces el precio) o por debajo del precio que estamos publicando.
+ * El respaldo es ListPrice / 100, la escala fija de ese campo. Si también queda
+ * debajo, la góndola no muestra una lista menor y el listPrice es el precio.
+ */
+function cencosudListPesos(
+  selling: number | undefined,
+  rangeList: number | undefined,
+  offerList: number | undefined,
+  withoutDiscount: number | undefined,
+): number | undefined {
+  if (withoutDiscount != null && samePesoScale(withoutDiscount, selling)) return withoutDiscount;
+  const cents = rangeList ?? offerList;
+  const fromCents = cents == null ? undefined : round2(cents / 100);
+  if (fromCents != null && samePesoScale(fromCents, selling)) return fromCents;
+  return selling ?? withoutDiscount ?? fromCents;
+}
+
+function samePesoScale(value: number, selling: number | undefined): boolean {
+  if (selling == null || !(selling > 0)) return true;
+  return value + 0.009 >= selling && value <= selling * 10;
+}
+
+function collectRaw(raw: Record<string, unknown>, item: Record<string, unknown>): SiteRaw {
+  const specs: Record<string, string> = {};
+  const gramaje: Record<string, string> = {};
+  const take = (key: string, value: unknown) => {
+    if (!RAW_KEY.test(key)) return;
+    const text = firstString(value);
+    if (!text) return;
+    if (/gramaje/i.test(key)) gramaje[key] = text;
+    else specs[key] = text;
+  };
+  for (const [key, value] of Object.entries(raw)) take(key, value);
+  if (Array.isArray(raw.properties)) {
+    for (const entry of raw.properties) {
+      const row = entry as { name?: unknown; values?: unknown };
+      if (row?.name) take(String(row.name), row.values);
+    }
+  }
+  const measurementUnit = item.measurementUnit != null ? String(item.measurementUnit) : undefined;
+  const multiplier = Number(item.unitMultiplier);
+  const precioPorUnd = specs.PrecioPorUnd;
+  const site: SiteRaw = {};
+  if (Object.keys(gramaje).length) site.gramaje = gramaje;
+  if (measurementUnit) site.measurementUnit = measurementUnit;
+  if (Number.isFinite(multiplier)) site.unitMultiplier = multiplier;
+  if (precioPorUnd) site.precioPorUnd = precioPorUnd;
+  if (Object.keys(specs).length) site.specs = specs;
+  return site;
+}
+
+function siteUnitPrice(raw: SiteRaw): SiteUnitPrice | undefined {
+  const fromField = raw.precioPorUnd ? parseMoney(raw.precioPorUnd) : undefined;
+  const unitText =
+    raw.specs?.UnidaddeMedida ||
+    raw.gramaje?.["Gramaje de unidad de medida"] ||
+    raw.measurementUnit ||
+    "";
+  if (fromField != null && fromField > 0) {
+    return { amount: fromField, unit: unitText, source: "site" };
+  }
+  const texts = [...Object.values(raw.specs || {}), ...Object.values(raw.gramaje || {})];
+  for (const text of texts) {
+    const match = text.match(/\$?\s*(\d[\d.,]*)\s*\/\s*(kg|kilos?|l|lt|litros?)\b/i);
+    if (!match) continue;
+    const amount = parseMoney(match[1]);
+    if (amount == null || !(amount > 0)) continue;
+    return { amount, unit: match[2], source: "site" };
+  }
+  return undefined;
+}
+
 export function mapVtexProduct(
   raw: Record<string, unknown>,
   storeId: string,
@@ -119,339 +236,45 @@ export function mapVtexProduct(
     sellers[0];
   if (!seller) return null;
   const offer = offerOf(seller);
-  const prices = resolveShelfPrices(raw, offer);
+  const prices = readVtexShelf(raw, offer, storeId);
   const stockRaw = Number(offer.AvailableQuantity);
   const stockKnown = Number.isFinite(stockRaw) && stockRaw >= 0;
   const stockReliable = stockKnown && stockRaw < 9999;
-  const available = offer.IsAvailable === false || !stockKnown || stockRaw === 0 ? false : prices.price > 0;
+  const available = offer.IsAvailable !== false && stockKnown && stockRaw > 0;
   const images = Array.isArray(item.images) ? (item.images as Record<string, unknown>[]) : [];
   const ean = item.ean ? String(item.ean) : undefined;
   const name = String(raw.productName || item.nameComplete || item.name || "");
-  const brand = raw.brand ? String(raw.brand) : undefined;
-  const specSheet = enrichUnitSheet(raw, specSheetFromVtex(raw));
-  const specs = resolveSpecs({ store: storeId, name, brand, ean, sheet: specSheet });
-  const shelf = publishPrice(prices.price);
-  const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
-  const published = available ? shelf : null;
-  const weighed = published != null ? shelfPerKilogram(item, raw, name, published) : {};
-  const fromSpecs = published != null ? unitFromSpecs(specs, published) : undefined;
-  const sized = published != null ? resolveOfferUnit({ name, price: published, sheet: specSheet, fromSpecs }) : {};
-  const fromMeasure = published != null ? unitPriceFromMeasurement(item, published) : undefined;
-  const measuredContent = catalogContent(item, fromMeasure);
-  let picked =
-    sized.ahead ||
-    weighed.unit ||
-    (measuredContent && sized.fromName && measuredContent.unit !== sized.fromName.unit ? measuredContent : undefined) ||
-    sized.rest ||
-    fromMeasure ||
-    (published != null ? combineUnitPrices(sized.fromName, sized.fromGramaje, published) : undefined);
-  if (picked && isPlaceholderMeasure(picked.amount, picked.unit, name) && !weighed.unit && !measuredContent) {
-    picked = sized.fromName;
-  }
-  if (published != null) picked = preferExplicitName(name, published, picked);
-  const sane = sanePackUnit({ name, price: published ?? 0, unit: picked });
-  const unit = published != null ? sane.unit : undefined;
-  if (unit?.specSource === "vtex:PrecioPorUnd") {
-    const fact = { value: unit.amount, confidence: unit.confidence || "verified", specSource: unit.specSource };
-    if (unit.unit === "kg") {
-      specs.kilograms = fact;
-      delete specs.liters;
-    } else if (unit.unit === "l") {
-      specs.liters = fact;
-      delete specs.kilograms;
-    }
-  } else if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox" || unit.specSource === "vtex:unitMultiplier")) {
-    specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
-  } else if (!unit && picked?.unit === "kg") {
-    delete specs.kilograms;
-  }
-  const categories = Array.isArray(raw.categories)
-    ? raw.categories.filter((entry): entry is string => typeof entry === "string")
-    : undefined;
-  const promos = withImplicitPromo(
-    promosFromVtexProduct(offer, raw.clusterHighlights, prices.price),
-    prices.price,
-    prices.listPrice,
-  );
-  const alerts: string[] = [];
-  if (weighed.alert) alerts.push(weighed.alert);
-  if (published != null && sane.alert) alerts.push(sane.alert);
-  if (!available) alerts.push("Sin stock");
-  if (!available && prices.price > 0 && prices.price < 100 && household) {
-    alerts.push(`El catálogo sin stock trae $${prices.price}, un precio que no cierra para este producto. No se publica.`);
-  }
-  if (published != null && !unit && !parsePackSize(name) && !weighed.unit) {
-    const medida = specString(raw, "UnidaddeMedida");
-    if (medida && isPlaceholderMeasure(1, "kg", name) && /1\s*k/i.test(medida)) {
-      alerts.push("La ficha dice 1 kg pero el nombre no trae un tamaño. No se compara por kilo.");
-    }
-  }
+  const site = collectRaw(raw, item);
+  const unitPrice = siteUnitPrice(site);
+  const sized = nameSizeFields(name, prices.price);
   return {
     store: storeId,
     id: String(raw.productId || ""),
     skuId: String(item.itemId || ""),
     name,
-    brand,
+    brand: raw.brand ? String(raw.brand) : undefined,
     ean: ean && ean !== "null" ? ean : undefined,
     url: String(raw.link || ""),
     imageUrl: images[0]?.imageUrl ? String(images[0].imageUrl) : undefined,
-    price: published,
-    listPrice: published == null ? null : prices.listPrice,
+    price: prices.price,
+    listPrice: prices.listPrice,
     currency: "ARS",
     priceSource: prices.priceSource,
-    priceRange: prices.priceRange,
-    specs,
-    specSheet,
-    ...(categories?.length ? { categories } : {}),
+    ...(Object.keys(site).length ? { raw: site } : {}),
+    ...sized,
+    ...(unitPrice ? { unitPrice } : {}),
     available,
-    ...(stockReliable ? { stock: stockRaw } : {}),
+    ...(stockKnown ? { stock: stockRaw } : {}),
     stockReliable,
-    priceReliable: available && prices.price > 0,
     sellerId: seller.sellerId ? String(seller.sellerId) : undefined,
     sellerName: seller.sellerName ? String(seller.sellerName) : undefined,
-    unit,
-    promos,
-    ...(published != null ? { bestEffectivePrice: bestEffectivePrice(published, promos) } : {}),
-    ...(alerts.length ? { alerts } : {}),
-  };
-}
-
-function rangeSide(raw: Record<string, unknown>, key: "sellingPrice" | "listPrice"): { low?: number; high?: number } {
-  const range = raw.priceRange;
-  if (!range || typeof range !== "object") return {};
-  const side = (range as Record<string, unknown>)[key];
-  if (!side || typeof side !== "object") return {};
-  const low = Number((side as Record<string, unknown>).lowPrice);
-  const high = Number((side as Record<string, unknown>).highPrice);
-  return {
-    ...(Number.isFinite(low) && low > 0 ? { low } : {}),
-    ...(Number.isFinite(high) && high > 0 ? { high } : {}),
+    promos: promosFromVtexProduct(offer, raw.clusterHighlights, prices.price ?? undefined),
   };
 }
 
 /**
- * intelligent-search publica el precio de góndola en priceRange.
- * commertialOffer.Price a veces queda viejo (Jumbo Mañanita: 2899 contra 6100 de góndola).
- * listPrice a veces llega en centavos (Vea Fresh 214050).
- */
-function resolveShelfPrices(
-  raw: Record<string, unknown>,
-  offer: Record<string, unknown>,
-): { price: number; listPrice: number; priceSource: PriceSource; priceRange: PriceRange } {
-  const sell = rangeSide(raw, "sellingPrice");
-  const listSide = rangeSide(raw, "listPrice");
-  const offerPrice = Number(offer.Price);
-  const offerListPrice = Number(offer.ListPrice);
-  const sellingRaw = sell.low ?? (Number.isFinite(offerPrice) && offerPrice > 0 ? offerPrice : 0);
-  const listRaw = listSide.low ?? (Number.isFinite(offerListPrice) && offerListPrice > 0 ? offerListPrice : sellingRaw);
-  const normalized = normalizeShelfPrices(sellingRaw, listRaw);
-  const selling = normalized.price;
-  const listInPesos = normalized.listPrice;
-  const offerInPesos = Number.isFinite(offerPrice) && offerPrice > 0 ? round2(offerPrice) : undefined;
-  const offerListAnchor = offerInPesos && offerInPesos > 0 ? offerInPesos : selling;
-  const offerListInPesos =
-    Number.isFinite(offerListPrice) && offerListPrice > 0
-      ? normalizeShelfPrices(offerListAnchor, offerListPrice).listPrice
-      : undefined;
-  const highSell = sell.high != null ? pesosFromMaybeCents(sell.high, selling || sellingRaw) : selling;
-  const highList = listSide.high != null ? normalizeShelfPrices(selling || sellingRaw, listSide.high).listPrice : listInPesos;
-  return {
-    ...normalized,
-    priceSource: {
-      source: sell.low != null ? "priceRange" : "commercialOffer",
-      ...(selling > 0 ? { sellingPrice: selling } : {}),
-      ...(listInPesos > 0 ? { listPrice: listInPesos } : {}),
-      ...(offerInPesos != null ? { offerPrice: offerInPesos } : {}),
-      ...(offerListInPesos != null ? { offerListPrice: offerListInPesos } : {}),
-    },
-    priceRange: {
-      sellingPrice: { lowPrice: selling, highPrice: round2(highSell || selling) },
-      listPrice: { lowPrice: round2(listInPesos || selling), highPrice: round2(highList || listInPesos || selling) },
-    },
-  };
-}
-
-/** El catálogo viejo todavía publica el SKU, pero la búsqueda de la tienda no lo ofrece en este CP. */
-export function unlistedCatalogProduct(product: Product): Product {
-  const alerts = [...(product.alerts ?? [])];
-  const note = "No está en la búsqueda de la tienda para este CP. El precio del catálogo viejo no se usa para comparar.";
-  if (!alerts.some((alert) => /sin stock/i.test(alert))) alerts.unshift("Sin stock");
-  if (!alerts.includes(note)) alerts.push(note);
-  return {
-    ...product,
-    available: false,
-    price: null,
-    listPrice: null,
-    stock: 0,
-    stockReliable: true,
-    priceReliable: false,
-    alerts,
-  };
-}
-
-function namedKilograms(name: string): number | undefined {
-  if (nameSaysPerKilo(name) || nameSaysApproximate(name)) return undefined;
-  const parsed = parsePackSize(name);
-  return parsed?.unit === "kg" ? parsed.amount : undefined;
-}
-
-function massLabel(kg: number): string {
-  if (kg >= 1) return `${String(round2(kg)).replace(".", ",")} kg`;
-  const grams = round2(kg * 1000);
-  return `${String(grams).replace(".", ",")} g`;
-}
-
-/** La ficha dice que el precio ya está expresado por 1 kg (no por la pieza). */
-function gramajePricesPerKilo(raw: Record<string, unknown>): boolean {
-  const factorRaw = specString(raw, "Gramaje factor de conversión");
-  if (!factorRaw) return false;
-  const factor = Number(factorRaw.replace(",", "."));
-  if (!Number.isFinite(factor) || Math.abs(factor - 1) > 0.05) return false;
-  const text = `${specString(raw, "Gramaje de unidad de medida") || ""} ${specString(raw, "Gramaje descripción de medida") || ""}`.toLowerCase();
-  return /a\s*1\s*k(?:g|ilo)|por\s*k(?:g|ilo)/.test(text);
-}
-
-function enrichUnitSheet(raw: Record<string, unknown>, sheet: Record<string, string>): Record<string, string> {
-  const next = { ...sheet };
-  for (const key of [
-    "PrecioPorUnd",
-    "UnidaddeMedida",
-    "Gramaje factor de conversión",
-    "Gramaje de unidad de consumo",
-    "Gramaje de unidad de medida",
-    "Gramaje descripción de medida",
-  ]) {
-    if (next[key]) continue;
-    const value = specString(raw, key);
-    if (value) next[key] = value;
-  }
-  return next;
-}
-
-function sheetPriceIsPerKilo(raw: Record<string, unknown>, price: number, named: number | undefined): boolean {
-  if (named != null) return false;
-  const medida = specString(raw, "UnidaddeMedida");
-  if (!medida) return false;
-  const parsed = parsePackSize(medida);
-  if (!(parsed?.unit === "kg" && Math.abs(parsed.amount - 1) < 0.05)) return false;
-  const perUnit = specString(raw, "PrecioPorUnd");
-  if (!perUnit || !(price > 0)) return true;
-  const value = Number(perUnit.replace(/\./g, "").replace(",", "."));
-  if (!Number.isFinite(value)) return true;
-  const plain = Number(perUnit.replace(",", "."));
-  const candidate = Math.abs(plain - price) <= Math.abs(value - price) ? plain : value;
-  return Math.abs(candidate - price) / price <= 0.08;
-}
-
-/**
- * measurementUnit kg no siempre es el peso que se paga.
- * Un paso menor a 1 (jamón 0,2, queso 0,1) o un "x kg" es el precio por kilo.
- * Un multiplicador de 2 o 3 sin ese peso en el nombre es el peso estimado de la pieza:
- * el precio publicado sigue siendo por kilo. Si el nombre declara ese mismo peso
- * (queso 2 kg) y la ficha no dice "a 1 kg", el precio es del paquete.
- * Si el nombre trae el paso (tomate 500 g y unitMultiplier 0,5) y la cadena igual
- * lo vende por kilo, se publica por kilo y se avisa.
- */
-function shelfPerKilogram(
-  item: Record<string, unknown>,
-  raw: Record<string, unknown>,
-  name: string,
-  price: number,
-): { unit?: UnitPrice; alert?: string } {
-  const measurement = String(item.measurementUnit || "").trim().toLowerCase();
-  const multiplier = Number(item.unitMultiplier);
-  const isKg = measurement === "kg" || measurement === "kgs";
-  const selling = [item.sellingUnit, item.priceUnit, raw.sellingUnit, raw.priceUnit]
-    .map((value) => (value == null ? "" : String(value)))
-    .join(" ")
-    .toLowerCase();
-  const sellingKg = /\b(kg|kgs|kilo|kilos)\b/.test(selling);
-  const named = namedKilograms(name);
-  const matchesName =
-    named != null && Number.isFinite(multiplier) && multiplier > 0 && Math.abs(named - multiplier) / multiplier <= 0.08;
-
-  if (sellingKg) return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
-  if (nameSaysApproximate(name) && !isKg) return { unit: unitPricePerKilo(price, "nombre:aprox") };
-  if (nameSaysPerKilo(name)) return { unit: unitPricePerKilo(price, "nombre:aprox") };
-  // "1000 cc" es un litro. Una leyenda "a 1 kg" con factor 1 no pisa ese volumen.
-  const namedVolume = parsePackSize(name)?.unit === "l";
-  // Un peso explícito distinto de 1 kg (arvejas 300 g) gana a la leyenda genérica "a 1 kg".
-  const explicitPack = named != null && Math.abs(named - 1) > 0.05;
-  // "UnidaddeMedida: 1 Kg" en un producto que no se vende por kilo no es el paquete.
-  if (!namedVolume && !explicitPack && (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg))) {
-    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
-  }
-  if (isKg && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1) {
-    const unit = unitPricePerKilo(price, "vtex:measurementUnit");
-    if (matchesName && named != null) {
-      return {
-        unit,
-        alert: `El nombre dice ${massLabel(named)} y la cadena lo marca pesable por kilo. El precio publicado queda por kilo.`,
-      };
-    }
-    return { unit };
-  }
-  if (isKg && Number.isFinite(multiplier) && multiplier > 1 && named == null) {
-    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
-  }
-  // 2,700 kg no es un paquete numerado (eso es el queso de 2 kg). Es el peso estimado
-  // de la pieza, el mismo dato que el gramaje "a 1 kg" del pollo fresco.
-  const wholeMultiplier = Math.abs(multiplier - Math.round(multiplier)) < 0.001;
-  if (isKg && Number.isFinite(multiplier) && multiplier >= 1 && matchesName && !wholeMultiplier) {
-    // "Manzana en bolsa 1,5 kg" con unitMultiplier 1,5: el precio es de la bolsa.
-    // Sin bolsa ni "x kg", el mismo número es el peso estimado y el precio queda por kilo.
-    if (nameSaysPackage(name)) {
-      const packed = unitPriceFromFactor(multiplier, "kg", price);
-      if (packed) return { unit: { ...packed, confidence: "verified", specSource: "vtex:unitMultiplier" } };
-    }
-    return {
-      unit: unitPricePerKilo(price, "vtex:measurementUnit"),
-      alert:
-        "El multiplicador coincide con el peso del nombre y no dice si es un paquete o un pesable. El precio publicado queda por kilo.",
-    };
-  }
-  return {};
-}
-
-/**
- * g/ml (o un kg distinto de 1) en measurementUnit es el contenido.
- * Sirve cuando el nombre dice "800 ml" y la ficha dice gramos.
- * 1 kg o 1 l sin más datos no pisa al nombre: es la unidad de venta.
- */
-function catalogContent(item: Record<string, unknown>, measured: UnitPrice | undefined): UnitPrice | undefined {
-  if (!measured) return undefined;
-  const unit = String(item.measurementUnit || "").trim().toLowerCase();
-  const multiplier = Number(item.unitMultiplier);
-  const mass = unit === "kg" || unit === "kgs" || unit === "g" || unit === "gr";
-  const volume = unit === "l" || unit === "lt" || unit === "ml";
-  if (!mass && !volume) return undefined;
-  if (!Number.isFinite(multiplier) || multiplier <= 0) return undefined;
-  if ((unit === "kg" || unit === "kgs" || unit === "l" || unit === "lt") && Math.abs(multiplier - 1) < 0.001) return undefined;
-  if ((unit === "kg" || unit === "kgs") && multiplier < 1) return undefined;
-  return measured;
-}
-
-function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {
-  const unit = String(item.measurementUnit || "").toLowerCase();
-  const multiplier = Number(item.unitMultiplier ?? 1);
-  if (!Number.isFinite(multiplier) || multiplier <= 0) return undefined;
-  // En un pesable, unitMultiplier 0,1 es el paso de venta (100 g). El precio de góndola ya es por kilo.
-  if (unit === "kg" && multiplier < 1) {
-    const perKilo = unitPriceFromFactor(1, "kg", price);
-    if (!perKilo) return undefined;
-    return { ...perKilo, confidence: "inferred" as const, specSource: "vtex:measurementUnit" };
-  }
-  if (unit === "kg") return unitPriceFromFactor(multiplier, "kg", price);
-  if (unit === "g" || unit === "gr") return unitPriceFromFactor(multiplier, "g", price);
-  if (unit === "l" || unit === "lt") return unitPriceFromFactor(multiplier, "l", price);
-  if (unit === "ml") return unitPriceFromFactor(multiplier, "ml", price);
-  return undefined;
-}
-
-/**
- * intelligent-search responde [] y un redirect cuando la palabra es una categoría
- * ("chocolate", "pollo", "lavandina"). Un array vacío no es un resultado: hay que
- * seguir con el fulltext de catalog_system. Vale para cualquier término, no para una lista.
+ * intelligent-search responde [] cuando la palabra es una categoría
+ * ("chocolate", "pollo"). En ese caso el mismo sitio responde por catalog_system.
  */
 export function intelligentSearchFound(products: Product[] | null): boolean {
   return (products?.length ?? 0) > 0;
@@ -483,29 +306,17 @@ export class VtexStore implements StoreAdapter {
     const postalCode = normalizePostal(ctx.postalCode);
     const limit = clampLimit(ctx.limit);
     const segment = await this.segment(postalCode);
-    const found = await searchWithFallback(query, limit, (text, count) =>
-      this.searchPath(text, count, ctx.sort, segment, ctx.sellerId),
-    );
-    const products = markUnitPriceOutliers(applyQueryRelevance(query, found.products), query);
-    const via =
-      found.matchedVia === "brand"
-        ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
-        : found.matchedVia === "variant"
-          ? ` Sin resultados para "${query}". Se usó "${found.fallbackQuery}".`
-          : "";
+    const products = await this.searchBoth(query, limit, ctx.sort, segment, ctx.sellerId, true);
     return {
       store: this.id,
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(products.map((product) => (product.outlier ? null : priceUnlessUnrelated(product)))),
+      priceRange: priceSpan(products.map((product) => product.price)),
       postalCode,
-      matchedVia: found.matchedVia,
-      ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
-      note:
-        (segment
-          ? "Precios con la sesión pública de VTEX para ese código postal."
-          : "La sesión por código postal no respondió; los precios son los del canal público por defecto.") + via,
+      note: segment
+        ? "Precios con la sesión pública de VTEX para ese código postal. El precio de góndola ya está en pesos. En Jumbo, Disco y Vea el listPrice publicado es PriceWithoutDiscount: el ListPrice del payload está en centavos y no se muestra."
+        : "La sesión por código postal no respondió. Los precios son los del canal público, copiados del payload.",
     };
   }
 
@@ -514,13 +325,10 @@ export class VtexStore implements StoreAdapter {
     const segment = await this.segment(postalCode);
     const trimmed = id.trim();
     const exact = (product: Product) => product.id === trimmed || product.skuId === trimmed || product.ean === trimmed;
-    const eanLookup = /^\d{8,14}$/.test(trimmed);
-    let storefrontMiss = false;
-    if (eanLookup || /^\d+$/.test(trimmed)) {
+    if (/^\d{8,14}$/.test(trimmed) || /^\d+$/.test(trimmed)) {
       const rows = await this.searchIntelligent(trimmed, 8, "relevance", segment, ctx.sellerId, false);
-      const match = rows?.find(exact);
+      const match = rows.find(exact);
       if (match) return match;
-      if (rows && eanLookup) storefrontMiss = true;
     }
     const filters: string[] = [];
     if (/^\d{8,14}$/.test(trimmed)) filters.push(`alternateIds_Ean:${trimmed}`);
@@ -532,12 +340,10 @@ export class VtexStore implements StoreAdapter {
     for (const filter of filters) {
       const rows = await this.searchFilter(filter, segment, ctx.sellerId);
       const match = rows.find(exact);
-      if (match) return storefrontMiss ? unlistedCatalogProduct(match) : match;
+      if (match) return match;
     }
-    const fallback = await this.searchPath(trimmed, 8, "relevance", segment, ctx.sellerId, false);
-    const found = fallback.find(exact);
-    if (!found) return null;
-    return storefrontMiss ? unlistedCatalogProduct(found) : found;
+    const fallback = await this.searchCatalog(trimmed, 8, "relevance", segment, ctx.sellerId);
+    return fallback.find(exact) || null;
   }
 
   async listLocations(ctx: StoreContext): Promise<LocationOption[]> {
@@ -557,12 +363,14 @@ export class VtexStore implements StoreAdapter {
         city,
         note: "Los precios del catálogo se piden con la sesión pública de este CP.",
       });
-    } catch {
+    } catch (error) {
+      if (!(error instanceof StoreRequestError)) throw error;
       options.push({
         id: postalCode,
         name: `Código postal ${postalCode}`,
         kind: "postal_code",
         postalCode,
+        note: "El sitio no devolvió la ciudad de este CP. La búsqueda igual usa el código.",
       });
     }
     try {
@@ -586,8 +394,9 @@ export class VtexStore implements StoreAdapter {
           }
         }
       }
-    } catch {
-      // Jumbo/Disco/Vea a veces rechazan /regions y igual responden la sesión.
+    } catch (error) {
+      if (!(error instanceof StoreRequestError)) throw error;
+      // Jumbo, Disco y Vea a veces rechazan /regions. La sesión pública igual mueve el precio.
     }
     return options;
   }
@@ -598,9 +407,7 @@ export class VtexStore implements StoreAdapter {
     const headers = segmentHeaders(segment);
     const messages: string[] = [];
     try {
-      let orderForm = cart.remote?.orderFormId
-        ? await this.getOrderForm(cart.remote.orderFormId, headers)
-        : null;
+      let orderForm = cart.remote?.orderFormId ? await this.getOrderForm(cart.remote.orderFormId, headers) : null;
       if (!orderForm) {
         orderForm = await httpClient().json<Record<string, unknown>>(`${this.config.baseUrl}/api/checkout/pub/orderForm`, {
           headers,
@@ -640,26 +447,43 @@ export class VtexStore implements StoreAdapter {
     }
   }
 
-  private async searchPath(
+  private async searchBoth(
+    query: string,
+    limit: number,
+    sort: SortOrder | undefined,
+    segment: Segment | null,
+    sellerId: string | undefined,
+    hideUnavailable: boolean,
+  ): Promise<Product[]> {
+    let intelligent: Product[] | undefined;
+    let intelligentError: unknown;
+    try {
+      intelligent = await this.searchIntelligent(query, limit, sort, segment, sellerId, hideUnavailable);
+      if (intelligentSearchFound(intelligent)) return intelligent;
+    } catch (error) {
+      intelligentError = error;
+    }
+    try {
+      return await this.searchCatalog(query, limit, sort, segment, sellerId);
+    } catch (error) {
+      // La búsqueda principal respondió vacía. El catálogo es el otro endpoint del sitio:
+      // si también falla, se informa el error. Si la principal ya respondió, se respeta ese vacío.
+      if (intelligent) return intelligent;
+      throw intelligentError ?? error;
+    }
+  }
+
+  private async searchCatalog(
     query: string,
     limit: number,
     sort: SortOrder | undefined,
     segment: Segment | null,
     sellerId?: string,
-    hideUnavailable = true,
   ): Promise<Product[]> {
-    const intelligent = await this.searchIntelligent(query, limit, sort, segment, sellerId, hideUnavailable);
-    if (intelligentSearchFound(intelligent)) return intelligent ?? [];
     const to = Math.max(0, limit - 1);
     const order = sortParam(sort);
     const url = `${this.config.baseUrl}/api/catalog_system/pub/products/search/${encodeURIComponent(query)}?_from=0&_to=${to}${order}`;
-    try {
-      const catalog = await this.readProducts(url, segment, sellerId);
-      if (catalog.length) return catalog;
-    } catch {
-      // El fulltext del catálogo no respondió. Siguen las variantes de la búsqueda.
-    }
-    return [];
+    return this.readProducts(url, segment, sellerId);
   }
 
   private async searchIntelligent(
@@ -669,7 +493,7 @@ export class VtexStore implements StoreAdapter {
     segment: Segment | null,
     sellerId: string | undefined,
     hideUnavailable: boolean,
-  ): Promise<Product[] | null> {
+  ): Promise<Product[]> {
     const url = new URL(`${this.config.baseUrl}/api/io/_v/api/intelligent-search/product_search`);
     url.searchParams.set("query", query);
     url.searchParams.set("page", "1");
@@ -677,15 +501,13 @@ export class VtexStore implements StoreAdapter {
     url.searchParams.set("hideUnavailableItems", hideUnavailable ? "true" : "false");
     if (sort === "price_asc") url.searchParams.set("sort", "price:asc");
     if (sort === "price_desc") url.searchParams.set("sort", "price:desc");
-    try {
-      const data = await httpClient().json<unknown>(url.toString(), { headers: segmentHeaders(segment) });
-      if (!data || typeof data !== "object" || !Array.isArray((data as { products?: unknown }).products)) return null;
-      return ((data as { products: Record<string, unknown>[] }).products)
-        .map((row) => this.withAbsoluteUrl(mapVtexProduct(row, this.id, sellerId)))
-        .filter((product): product is Product => product != null);
-    } catch {
-      return null;
+    const data = await httpClient().json<unknown>(url.toString(), { headers: segmentHeaders(segment) });
+    if (!data || typeof data !== "object" || !Array.isArray((data as { products?: unknown }).products)) {
+      throw new StoreRequestError(`Respuesta de búsqueda inesperada de ${this.config.baseUrl}`, 200, url.toString());
     }
+    return ((data as { products: Record<string, unknown>[] }).products)
+      .map((row) => this.withAbsoluteUrl(mapVtexProduct(row, this.id, sellerId)))
+      .filter((product): product is Product => product != null);
   }
 
   private withAbsoluteUrl(product: Product | null): Product | null {
@@ -728,7 +550,8 @@ export class VtexStore implements StoreAdapter {
       const value = token ? { token, ...decodeSegment(token) } : null;
       segments.set(key, { expires: Date.now() + 30 * 60 * 1000, value });
       return value;
-    } catch {
+    } catch (error) {
+      if (!(error instanceof StoreRequestError)) throw error;
       segments.set(key, { expires: Date.now() + 60 * 1000, value: null });
       return null;
     }
@@ -740,7 +563,8 @@ export class VtexStore implements StoreAdapter {
         `${this.config.baseUrl}/api/checkout/pub/orderForm/${orderFormId}`,
         { headers, cacheable: false },
       );
-    } catch {
+    } catch (error) {
+      if (!(error instanceof StoreRequestError)) throw error;
       return null;
     }
   }

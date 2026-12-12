@@ -2,7 +2,9 @@
 
 Servidores [MCP](https://modelcontextprotocol.io) para buscar y comparar precios de supermercados argentinos con venta online en CABA y el AMBA.
 
-Cada cadena es un servidor. Hay uno más, `compare`, que busca en todas y junta por código de barras.
+Cada cadena es un adaptador del sitio. El servidor copia lo que la cadena devuelve y no decide si dos productos son el mismo ni si un precio es un outlier. Ese juicio queda en quien llama. El alcance está en [docs/SCOPE.md](docs/SCOPE.md).
+
+Cada cadena es un servidor. Hay uno más, `compare`, que busca en todas y junta por EAN exacto.
 
 | Id | Cadena |
 | --- | --- |
@@ -106,9 +108,8 @@ Cada cadena expone estas tools. `compare` solo tiene `compare_products` y `list_
 
 | Tool | Parámetros | Qué devuelve |
 | --- | --- | --- |
-| `search_products` | `query` (texto), `limit` (1–24, default 8), `postal_code`, `store_id` (sucursal Coto), `seller_id`, `sort` (`relevance`, `price_asc`, `price_desc`) | Productos con precio, promo, EAN y precio por unidad. `priceRange` es el mínimo y el máximo del resultado. |
-| `get_product` | `id` (id de la tienda, SKU o EAN), `postal_code`, `store_id`, `seller_id` | Un producto. |
-| `get_product_specs` | los mismos que `get_product` | Metros, rollos, kilos o litros con `specSource` y `confidence` (`verified`, `inferred`, `unknown`). |
+| `search_products` | `query` (texto), `limit` (1–24, default 8), `postal_code`, `store_id` (sucursal Coto), `seller_id`, `sort` (`relevance`, `price_asc`, `price_desc`) | Lo que devolvió el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. `priceRange` es el mínimo y el máximo de esos precios de góndola. |
+| `get_product` | `id` (id de la tienda, SKU o EAN), `postal_code`, `store_id`, `seller_id` | Un producto, con los mismos campos. |
 | `list_locations` | `postal_code`, `store_id` | CP activo y, si la cadena lo publica, sellers o sucursales. |
 | `set_location` | `postal_code`, `store_id`, `seller_id` | Guarda el CP o la sucursal para lo que sigue. |
 | `cart_add` | `product_id`, `quantity` | Suma al carrito local. |
@@ -118,7 +119,7 @@ Cada cadena expone estas tools. `compare` solo tiene `compare_products` y `list_
 | `cart_clear` | — | Lo vacía. |
 | `checkout_prepare` | — | Resumen y `confirmation_token`. No compra. |
 | `checkout_confirm` | `confirmation_token`, `confirm: true` | Valida el token y devuelve el link. No cobra. |
-| `compare_products` | `query`, `limit_per_store` (1–10), `postal_code`, `store_id` | Grupos por EAN, con `priceRange` del grupo y otro del resultado entero. |
+| `compare_products` | `query`, `limit_per_store` (1–10), `postal_code`, `store_id` | `chains` con el resultado crudo de cada cadena (o su error). `groups` junta el mismo EAN, carácter por carácter, y el `priceRange` del grupo es el mínimo y el máximo de góndola. |
 | `list_chains` | — | Cadenas conectadas y las que quedaron afuera. |
 
 Ejemplo abreviado de `search_products` con `query: "leche"`:
@@ -138,17 +139,18 @@ Ejemplo abreviado de `search_products` con `query: "leche"`:
       "listPrice": 2590,
       "currency": "ARS",
       "available": true,
-      "priceRange": {
-        "sellingPrice": { "lowPrice": 2590, "highPrice": 2590 },
-        "listPrice": { "lowPrice": 2590, "highPrice": 2590 }
-      },
-      "unit": { "amount": 1, "unit": "l", "pricePerUnit": 2590, "label": "$2.590/l (1 l)" }
+      "priceSource": { "source": "priceRange", "sellingPrice": 2590, "listPrice": 2590 },
+      "raw": { "measurementUnit": "un", "unitMultiplier": 1 },
+      "sizeFromName": { "amount": 1, "unit": "l", "source": "name" },
+      "derivedUnitPrice": { "pricePerUnit": 2590, "unit": "l", "source": "derived" }
     }
   ]
 }
 ```
 
-Si no hay stock y el catálogo manda precio 0, `price` y `listPrice` vienen `null` y `available` es `false`.
+`price` es el número del payload, en pesos. `listPrice` también está en pesos: en Jumbo, Disco y Vea es `PriceWithoutDiscount` (el `ListPrice` de esas cadenas viene en centavos y queda en `priceSource.offerListPrice`, sin publicarse). `priceSource` dice de qué campo salió cada número. `raw` es la ficha de tamaño del sitio, sin interpretar. `sizeFromName` sale del nombre y no está verificado. `derivedUnitPrice` es `price / sizeFromName.amount`. Si el sitio manda su propio precio por unidad, viene en `unitPrice` con `source: "site"`.
+
+Si el payload no trae un precio mayor a cero, `price` es `null`. `available` sigue lo que dijo el sitio y no se apaga solo porque falte el precio.
 
 ## Variables de entorno
 
@@ -195,19 +197,29 @@ node <repo>/dist/cli.js carrefour --http --port 8783
 
 El token de confirmación dura 30 minutos, se usa una vez y se invalida si cambia el carrito.
 
+## De dónde sale cada campo
+
+| Campo | Origen |
+| --- | --- |
+| `name`, `brand`, `ean`, `url`, `imageUrl`, `price`, `listPrice`, `available`, `stock`, `sellerId`, `promos` | El sitio, en ese momento. |
+| `priceSource` | El campo del payload que se publicó en `price` y `listPrice`. En Jumbo, Disco y Vea `offerListPrice` conserva el `ListPrice` en centavos y `priceWithoutDiscount` es el de la góndola. |
+| `raw` | Gramaje, `measurementUnit`, `unitMultiplier`, `PrecioPorUnd`, `product_format` y un `$/kg` o `$/l` si el sitio lo escribe. |
+| `unitPrice` (`source: "site"`) | Un precio por unidad que el sitio publicó. |
+| `sizeFromName` (`source: "name"`) | El primer peso, volumen o largo del nombre, más un conteo si está escrito aparte. No está verificado y no multiplica el pack. |
+| `derivedUnitPrice` (`source: "derived"`) | `price / sizeFromName.amount`. No es un dato del sitio. |
+
+Comparar tamaños, descartar un outlier o decidir si un resultado no tiene que ver con la búsqueda es trabajo de quien llama.
+
 ## Limitaciones conocidas
 
-- El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false`.
+- El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false` y el número igual se publica.
 - Esas tres cadenas a veces rechazan el endpoint de regiones. Igual se pide la sesión con el CP, y eso mueve el precio.
-- El `listPrice` de Jumbo, Disco y Vea a veces llega en centavos y sin IVA. Se pasa a pesos con IVA y nunca queda debajo del precio de venta.
-- Si una búsqueda genérica no trae nada, se reintenta sin acentos y, solo en algunos productos, en singular o plural. Si sigue vacía, se buscan marcas conocidas de esa categoría. `matchedVia` y `fallbackQuery` dicen qué búsqueda respondió.
-- Dos ofertas con el mismo EAN pero otra marca y otro nombre no se comparan como si fueran el mismo producto.
-- Si las cadenas no declaran la misma unidad, `comparableUnit` queda `null` y el grupo trae una alerta. No se inventa un largo de rollo.
-- Coto: el código de precios por defecto es `200`. El listado de sucursales trae nombre y dirección, no ese código.
+- En Jumbo, Disco y Vea `priceRange.listPrice` y `commertialOffer.ListPrice` están en centavos. El `listPrice` publicado es `PriceWithoutDiscount`, en pesos, cuando no queda debajo del precio. Si ese campo no viene, el `ListPrice` se divide por 100. Si el resultado queda debajo, se publica el precio de góndola: el sitio no muestra una lista menor.
+- Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null`. El default es `200`. El directorio de sucursales trae nombre y dirección, no ese código.
 - Día responde en `diaonline.supermercadosdia.com.ar`.
 - ChangoMás online es Más Online (`masonline.com.ar`). `changomas.com.ar` no es el checkout.
 - Quedaron afuera Toledo, La Anónima, Cooperativa Obrera, Mercado Libre y Farmacity: no cubren CABA/AMBA con una API pública de supermercado, o no son supermercado.
-- Hay cache y una pausa por sitio. Si una cadena responde 429 o 5xx, se reintenta una vez.
+- Hay cache, timeout y una pausa por sitio. Si una cadena responde 429 o 5xx, se reintenta una vez. Si sigue fallando, el error es estructurado (`site_failed`, con status y URL). No se devuelve una lista vacía.
 
 ## Tests
 
@@ -219,13 +231,13 @@ npm run fixtures:record
 npm run smoke:live
 ```
 
-`npm test` no sale a la red. Compila y corre las rondas de QA, las invariantes y la cinta dorada de `test/fixtures/`. Esa cinta es la respuesta real de cada cadena, recortada, y el test la vuelve a pasar por el mismo código. Si cambia un tamaño, una unidad o quién entra al rango, el test falla.
+`npm test` no sale a la red. Compila y corre el mapeo, las invariantes de fidelidad, el alcance y la cinta dorada de `test/fixtures/`. Esa cinta es la respuesta real de cada cadena, recortada. El test la vuelve a pasar por el adaptador y exige que el precio publicado sea el número del payload.
 
 `npm run fixtures:record` vuelve a bajar la canasta (pollo, azúcar, té, atún, manzana, papas, galletitas, yerba, leche, arroz, aceite, fideos, cerveza, agua, lavandina, jabón en polvo, queso, huevos, café, harina) en las siete cadenas, más los casos de la ronda 13. Necesitás salida a internet.
 
 `npm run smoke` busca "leche" (o el texto que le pases) en cada cadena. Sale con código 1 solo si fallan Coto, ChangoMás o Carrefour.
 
-`npm run smoke:live` busca la canasta en vivo, corre las invariantes y escribe `reports/smoke-live.md`. Sale con código 1 si alguna se rompe. No forma parte de `npm test`: es el control diario, no la suite offline.
+`npm run smoke:live` busca la canasta en vivo y controla que el precio publicado sea el número leído del payload. Escribe `reports/smoke-live.md`. Sale con código 1 si esa fidelidad se rompe. Un sitio caído queda en el informe como error estructurado y no como lista vacía. No forma parte de `npm test`: es el control diario, no la suite offline.
 
 En GitHub Actions, cada push y cada PR corren `npm ci`, `npm run build` y `npm test`. Una vez por día, y cuando lo disparás a mano, corre `smoke:live` y sube el informe.
 
