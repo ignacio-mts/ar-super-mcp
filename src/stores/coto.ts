@@ -1,9 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyQueryRelevance, searchWithFallback } from "../core/fallback.js";
+import { applyQueryRelevance, normalizeQuery, searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
-import { priceSpan, publishPrice, round2, sanePackUnit, unitPriceFromFormat, unitPriceFromPack } from "../core/money.js";
+import {
+  nameSaysApproximate,
+  priceSpan,
+  publishPrice,
+  round2,
+  sanePackUnit,
+  unitPriceFromFormat,
+  unitPriceFromPack,
+  unitPricePerKilo,
+} from "../core/money.js";
 import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
 import { resolveSpecs, specSheetFromCoto, unitFromSpecs } from "../core/specs.js";
 import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
@@ -75,10 +84,11 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const specSheet = specSheetFromCoto(data);
   const brand = data.product_brand ? String(data.product_brand) : undefined;
   const specs = resolveSpecs({ store: "coto", name, brand, ean, sheet: specSheet });
-  const parsedUnit =
-    unitFromSpecs(specs, price) ||
-    unitPriceFromPack(name, price) ||
-    unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
+  const parsedUnit = nameSaysApproximate(name)
+    ? unitPricePerKilo(price, "nombre:aprox")
+    : unitFromSpecs(specs, price) ||
+      unitPriceFromPack(name, price) ||
+      unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
   const sane = sanePackUnit({
     name,
     price,
@@ -89,6 +99,12 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   if (unit?.unit === "l" && unit.specSource === "coto:product_format") {
     specs.liters = { value: unit.amount, confidence: "verified", specSource: unit.specSource };
   }
+  if (unit?.unit === "kg" && unit.specSource === "nombre:aprox") {
+    specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
+  } else if (!unit && parsedUnit?.unit === "kg") {
+    delete specs.kilograms;
+  }
+  const categories = categoriesFromCoto(data);
   const promos = promosFromCoto(data, price);
   const alerts: string[] = [];
   if (availabilityKnown && !available) alerts.push("Sin stock en la sucursal de precios.");
@@ -121,6 +137,7 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     },
     specs,
     specSheet,
+    ...(categories?.length ? { categories } : {}),
     available,
     ...(availabilityKnown && !available ? { stock: 0 } : {}),
     stockReliable: availabilityKnown && !available,
@@ -132,6 +149,26 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
     pricingStoreId: selectedStore,
     availableStoreIds: availableIds.slice(0, 40),
   };
+}
+
+/** El árbol de Constructor: path_list más el nombre del grupo. Se salta la raíz "Categorias". */
+function categoriesFromCoto(data: Record<string, unknown>): string[] | undefined {
+  const groups = Array.isArray(data.groups) ? (data.groups as Record<string, unknown>[]) : [];
+  const paths: string[] = [];
+  for (const group of groups) {
+    const list = Array.isArray(group.path_list) ? (group.path_list as Record<string, unknown>[]) : [];
+    const names = list
+      .map((node) => String(node.display_name || "").trim())
+      .filter((name) => name && normalizeQuery(name) !== "categorias");
+    const own = String(group.display_name || "").trim();
+    if (own && normalizeQuery(own) !== "categorias" && normalizeQuery(names[names.length - 1] || "") !== normalizeQuery(own)) {
+      names.push(own);
+    }
+    if (names.length) paths.push(`/${names.join("/")}/`);
+  }
+  if (!paths.length) return undefined;
+  paths.sort((a, b) => b.length - a.length);
+  return paths;
 }
 
 function cotoUrl(data: Record<string, unknown>, storeId: string, plu: string): string {

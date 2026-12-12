@@ -273,14 +273,15 @@ export function parsePackSize(text: string): PackSize | null {
   }
   const grid = parsePaperGrid(source);
   if (grid) return grid;
+  // "210 grs x 6 un" es el peso del paquete, con 6 unidades adentro. No se multiplica.
+  // "6 x 210 g" y "pack 6 x 210 g" ya los tomó multiA y sí se multiplican.
   const multiB = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[x×]\s*(\d+(?:[.,]\d+)?)`, "i"),
   );
   if (multiB) {
     const each = parseNumber(multiB[1]);
-    const count = parseNumber(multiB[3]);
     const base = toBase(each, multiB[2]);
-    if (base && count > 0) return { amount: base.amount * count, unit: base.unit };
+    if (base && parseNumber(multiB[3]) > 0) return base;
   }
   const matches = [...source.matchAll(SINGLE)];
   if (matches.length > 0) {
@@ -291,6 +292,17 @@ export function parsePackSize(text: string): PackSize | null {
   }
   if (/(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/.test(source)) return { amount: 1, unit: "kg" };
   return parsePaperGrid(source) ?? parseCount(source);
+}
+
+/** "Aprox 200 Grs" es un corte. El precio de góndola ya es por kilo. */
+export function nameSaysApproximate(name: string): boolean {
+  return /\baprox\b|\baproximad/i.test(name);
+}
+
+export function unitPricePerKilo(price: number, specSource: string): UnitPrice | undefined {
+  const unit = unitPriceFromFactor(1, "kg", price);
+  if (!unit) return undefined;
+  return { ...unit, confidence: "inferred", specSource };
 }
 
 export function unitPriceFromPack(text: string, price: number): UnitPrice | undefined {
@@ -417,7 +429,10 @@ export function sanePackUnit(input: {
   const tinyDrink = unit.unit === "l" && unit.amount < 0.05 && (drink || formatIsLiter);
   const absurdLiter = unit.unit === "l" && unit.pricePerUnit > 50000;
   const absurdMass = unit.unit === "kg" && unit.pricePerUnit > 200000;
-  if (tinyDrink || absurdLiter || absurdMass) {
+  if (absurdMass) {
+    return { alert: "No se puede saber si el precio publicado es por kilo. No se inventa la unidad." };
+  }
+  if (tinyDrink || absurdLiter) {
     return { alert: "La unidad no cierra (volumen o precio por unidad imposible). No se compara por esa unidad." };
   }
   return { unit };

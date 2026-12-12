@@ -1,4 +1,4 @@
-import { parsePackSize, unitPriceFromPack } from "./money.js";
+import { parsePackSize, sanePackUnit, unitPriceFromPack } from "./money.js";
 import { normalizeQuery } from "./fallback.js";
 import type { Product, ProductSpecs, SpecFact, UnitPrice } from "./types.js";
 
@@ -353,12 +353,24 @@ export function candidateFromProduct(product: Product): SpecCandidate {
   };
 }
 
+const SHELF_UNIT = new Set(["vtex:measurementUnit", "nombre:aprox"]);
+
 export function applySpecs(product: Product, specs: ProductSpecs): Product {
-  const unit = unitFromSpecs(specs, product.price ?? 0) || product.unit;
-  return { ...product, specs, ...(unit ? { unit } : {}) };
+  const priced = unitFromSpecs(specs, product.price ?? 0);
+  if (!priced) return { ...product, specs };
+  const sane = sanePackUnit({ name: product.name, price: product.price ?? 0, unit: priced });
+  if (!sane.unit) {
+    const alerts = [...(product.alerts ?? [])];
+    if (sane.alert && !alerts.includes(sane.alert)) alerts.push(sane.alert);
+    const rest = { ...product };
+    delete rest.unit;
+    return { ...rest, specs, ...(alerts.length ? { alerts } : {}) };
+  }
+  return { ...product, specs, unit: sane.unit };
 }
 
 export function resolveProductWithPeers(product: Product, sameEan: Product[], brandLine: Product[]): Product {
+  if (product.unit?.specSource && SHELF_UNIT.has(product.unit.specSource)) return product;
   const specs = resolveSpecs(
     candidateFromProduct(product),
     sameEan.map(candidateFromProduct),

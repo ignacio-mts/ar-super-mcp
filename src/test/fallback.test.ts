@@ -44,7 +44,7 @@ describe("búsqueda de respaldo", () => {
           product({ name: "Papel higiénico Elite 80 m", ean: "7793344904228", brand: "Elite" }),
         ];
       }
-      if (text === "Campanita") return [product({ name: "Papel Campanita 4 u", ean: "7791070000078", brand: "Campanita" })];
+      if (text === "Campanita") return [product({ name: "Papel higiénico Campanita 4 u", ean: "7791070000078", brand: "Campanita" })];
       if (text === "Felpita") return [];
       return [];
     });

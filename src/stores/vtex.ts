@@ -3,6 +3,7 @@ import { applyQueryRelevance, searchWithFallback } from "../core/fallback.js";
 import {
   combineUnitPrices,
   fromCents,
+  nameSaysApproximate,
   normalizePostal,
   normalizeShelfPrices,
   pesosFromMaybeCents,
@@ -13,6 +14,7 @@ import {
   unitPriceFromFactor,
   unitPriceFromGramaje,
   unitPriceFromPack,
+  unitPricePerKilo,
 } from "../core/money.js";
 import { resolveSpecs, specSheetFromVtex, unitFromSpecs } from "../core/specs.js";
 import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "../core/promos.js";
@@ -27,6 +29,7 @@ import type {
   SortOrder,
   StoreAdapter,
   StoreContext,
+  UnitPrice,
 } from "../core/types.js";
 
 export interface VtexConfig {
@@ -131,12 +134,15 @@ export function mapVtexProduct(
     prices.price,
   );
   const fromMeasure = unitPriceFromMeasurement(item, prices.price);
+  const fromShelf = shelfPerKilogram(item, raw, name, prices.price);
   const picked =
-    fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
+    fromShelf || fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
   const sane = sanePackUnit({ name, price: prices.price, unit: picked });
   const unit = sane.unit;
-  if (unit?.unit === "kg" && unit.specSource === "vtex:measurementUnit") {
+  if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox")) {
     specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
+  } else if (!unit && picked?.unit === "kg") {
+    delete specs.kilograms;
   }
   const categories = Array.isArray(raw.categories)
     ? raw.categories.filter((entry): entry is string => typeof entry === "string")
@@ -256,6 +262,37 @@ export function unlistedCatalogProduct(product: Product): Product {
     priceReliable: false,
     alerts,
   };
+}
+
+/**
+ * Pesable: measurementUnit kg con unitMultiplier menor a 1, o sellingUnit/priceUnit en kilo.
+ * "Aprox 200 Grs" también. El precio de góndola ya es por kilo; los gramos del nombre no se usan.
+ * Si measurementUnit es kg y el multiplicador es 1 o más, ese es el peso, no el del nombre.
+ */
+function shelfPerKilogram(
+  item: Record<string, unknown>,
+  raw: Record<string, unknown>,
+  name: string,
+  price: number,
+): UnitPrice | undefined {
+  const measurement = String(item.measurementUnit || "").trim().toLowerCase();
+  const multiplier = Number(item.unitMultiplier);
+  const fractionalKg =
+    (measurement === "kg" || measurement === "kgs") && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1;
+  const selling = [item.sellingUnit, item.priceUnit, raw.sellingUnit, raw.priceUnit]
+    .map((value) => (value == null ? "" : String(value)))
+    .join(" ")
+    .toLowerCase();
+  const sellingKg = /\b(kg|kgs|kilo|kilos)\b/.test(selling);
+  if (fractionalKg || sellingKg || nameSaysApproximate(name)) {
+    return unitPricePerKilo(price, fractionalKg || sellingKg ? "vtex:measurementUnit" : "nombre:aprox");
+  }
+  if ((measurement === "kg" || measurement === "kgs") && Number.isFinite(multiplier) && multiplier >= 1) {
+    const priced = unitPriceFromFactor(multiplier, "kg", price);
+    if (!priced) return undefined;
+    return { ...priced, confidence: "inferred", specSource: "vtex:measurementUnit" };
+  }
+  return undefined;
 }
 
 function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {

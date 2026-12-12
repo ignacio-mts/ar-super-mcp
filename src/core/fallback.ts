@@ -134,7 +134,84 @@ const PLURAL_HEADS = new Set([
   "yogur",
 ]);
 
-const QUERY_STOP = new Set(["para", "con", "sin", "del", "las", "los", "una", "uno", "por"]);
+const QUERY_STOP = new Set([
+  "para",
+  "con",
+  "sin",
+  "del",
+  "las",
+  "los",
+  "una",
+  "uno",
+  "por",
+  "de",
+  "la",
+  "el",
+  "en",
+  "un",
+  "al",
+  "sus",
+]);
+
+/** Palabras de la búsqueda que tienen que seguir presentes en cualquier respaldo. "pan" cuenta. */
+export function significantTokens(query: string): string[] {
+  return normalizeQuery(query)
+    .split(" ")
+    .filter((token) => token.length >= 3 && !QUERY_STOP.has(token) && !/^\d+$/.test(token));
+}
+
+function inflection(extra: string): boolean {
+  return extra === "s" || extra === "es";
+}
+
+/** "integral" matchea "integrales" y "huevos" matchea "huevo". "pan" no matchea "empanada" ni "arrocera". */
+function wordHasToken(blob: string, token: string): boolean {
+  return blob.split(" ").some((word) => {
+    if (!word) return false;
+    if (word === token) return true;
+    if (word.startsWith(token) && inflection(word.slice(token.length))) return true;
+    if (token.startsWith(word) && word.length >= 3 && inflection(token.slice(word.length))) return true;
+    return false;
+  });
+}
+
+function spanishPlural(word: string): string | undefined {
+  if (word.length < 4 || word.endsWith("s")) return undefined;
+  if (/[aeiou]$/.test(word)) return `${word}s`;
+  if (word.endsWith("z")) return `${word.slice(0, -1)}ces`;
+  return `${word}es`;
+}
+
+/**
+ * Cuando la frase entera no trae nada: plural del último término y, si hace falta,
+ * cada término significativo. El plural de vocal ("cocina" → "cocinas") no se prueba
+ * si la frase ya tiene un mapa de marcas: ese plural ya se vio que trae otra cosa.
+ */
+function probeQueries(query: string): string[] {
+  const plain = stripAccents(query.trim().replace(/\s+/g, " "));
+  const words = plain.split(/\s+/).filter(Boolean);
+  const probes: string[] = [];
+  const category = categoryFor(query);
+  if (words.length) {
+    const last = words[words.length - 1].toLowerCase();
+    const vowel = /[aeiou]$/.test(last);
+    if (!vowel || !category) {
+      const plural = spanishPlural(last);
+      if (plural) probes.push([...words.slice(0, -1), plural].join(" "));
+    }
+  }
+  const tokens = significantTokens(plain).sort((a, b) => b.length - a.length);
+  if (tokens.length >= 2) {
+    for (const token of tokens) probes.push(token);
+  }
+  const seen = new Set<string>([normalizeQuery(query), ...queryVariants(query).map((item) => normalizeQuery(item))]);
+  return unique(probes).filter((probe) => {
+    const key = normalizeQuery(probe);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 /** Variantes de acentos y, si corresponde, singular. No pluraliza a ciegas. */
 export function queryVariants(query: string): string[] {
@@ -156,15 +233,20 @@ export function queryVariants(query: string): string[] {
   return unique(variants);
 }
 
-/** Una servilleta no es un rollo de cocina, aunque la búsqueda deformada la traiga. */
+/**
+ * Un respaldo tiene que conservar todos los términos significativos.
+ * El nombre, la marca o el árbol de categorías alcanzan ("picada" en Carnes).
+ * Una servilleta no es un rollo de cocina, aunque la búsqueda deformada la traiga.
+ */
 export function relevantToQuery(product: Product, query: string): boolean {
   const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
   const asked = normalizeQuery(query);
   if (/\brollo\b/.test(asked) && /servillet/.test(name) && !/servillet/.test(asked)) return false;
   if (/papel higien/.test(asked) && /servillet/.test(name)) return false;
-  const tokens = asked.split(" ").filter((token) => token.length > 3 && !QUERY_STOP.has(token));
+  const tokens = significantTokens(asked);
   if (!tokens.length) return true;
-  return tokens.some((token) => name.includes(token));
+  const blob = normalizeQuery(`${product.name} ${product.brand || ""} ${(product.categories || []).join(" ")}`);
+  return tokens.every((token) => wordHasToken(blob, token));
 }
 
 export function categoryFor(query: string): CategoryBrands | undefined {
@@ -231,6 +313,16 @@ export async function searchWithFallback(
       };
     }
   }
+  for (const probe of probeQueries(query)) {
+    const rows = (await run(probe, Math.max(limit, 24))).filter((product) => relevantToQuery(product, query));
+    if (!rows.length) continue;
+    return {
+      products: rows.slice(0, limit).map((product) => ({ ...product, matchedVia: "variant" as const, fallbackQuery: probe })),
+      matchedVia: "variant",
+      fallbackQuery: probe,
+    };
+  }
+
   if (!category) return { products: [], matchedVia: "original" };
   const buckets: Product[][] = [];
   const used: string[] = [];
@@ -264,19 +356,92 @@ export async function searchWithFallback(
 }
 
 const GROCERY_WORD =
-  /\b(arroz|fideo|leche|queso|yogur|yerba|cafe|azucar|harina|aceite|pan|galletita|gaseosa|agua|cerveza|vino|carne|pollo|huevo|manteca|dulce|detergente|jabon|panal|fiambre)\b/;
+  /\b(arroz|fideo|leche|queso|yogur|yerba|cafe|azucar|harina|aceite|pan|galletita|gaseosa|agua|cerveza|vino|carne|pollo|huevo|jamon|manteca|dulce|detergente|jabon|panal|fiambre)\b/;
 
 const APPLIANCE =
   /\b(arrocera|electric[ao]s?|vaporera|heladera|licuadora|pava|microondas|tostadora|cafetera|freezer|batidora|multiprocesadora|tablet|smartphone|celular|notebook|auricular|parlante|televisor|anafe|aire acondicionado)\b/;
 
 const NON_FOOD_CATEGORY = /electro|tecnolog|bazar|ferreter|textil|indumentaria|libreria|juguete|electronica/;
 const FOOD_CATEGORY = /almacen|lacteo|queso|bebida|fresco|verdul|carnic|panader|fiambre|congelad|desayuno|limpieza|perfumer|arroz|fideo/;
+const GENERIC_SEGMENT = new Set(["almacen", "frescos", "alimentos", "comestibles", "supermercado"]);
+const OFF_SEGMENT = /mascota|golosina|confite|chocolate|electro|bazar|juguete|librer|textil|indumentaria|ferreter|snack/;
+
+function categoryPaths(product: Product): string[][] {
+  const paths: string[][] = [];
+  for (const raw of product.categories || []) {
+    const parts = raw
+      .split("/")
+      .map((part) => normalizeQuery(part))
+      .filter((part) => part && part !== "categorias" && part !== "categoria");
+    if (parts.length) paths.push(parts);
+  }
+  return paths;
+}
+
+function tokenScore(product: Product, tokens: string[]): number {
+  const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
+  return tokens.reduce((sum, token) => sum + (wordHasToken(name, token) ? 1 : 0), 0);
+}
+
+/**
+ * La rama que comparten los resultados que mejor coinciden con la búsqueda.
+ * Se salta la raíz genérica (Frescos, Almacén): el salamín también es Frescos.
+ * Entre las ramas que están en todos esos resultados, queda la más alta.
+ */
+function dominantSegment(products: Product[], tokens: string[]): string | undefined {
+  if (!tokens.length) return undefined;
+  const scored = products.map((product) => ({ product, score: tokenScore(product, tokens) }));
+  const max = Math.max(0, ...scored.map((row) => row.score));
+  if (max === 0) return undefined;
+  const anchors = scored.filter((row) => row.score === max).map((row) => row.product);
+  const counts = new Map<string, { count: number; depth: number }>();
+  for (const anchor of anchors) {
+    const seen = new Set<string>();
+    for (const path of categoryPaths(anchor)) {
+      path.forEach((segment, depth) => {
+        if (GENERIC_SEGMENT.has(segment) || seen.has(segment)) return;
+        seen.add(segment);
+        const prev = counts.get(segment) || { count: 0, depth };
+        prev.count += 1;
+        prev.depth = Math.min(prev.depth, depth);
+        counts.set(segment, prev);
+      });
+    }
+  }
+  let maxCount = 0;
+  for (const stat of counts.values()) {
+    if (stat.count > maxCount) maxCount = stat.count;
+  }
+  if (!(maxCount * 2 > anchors.length)) return undefined;
+  let best: { segment: string; depth: number } | undefined;
+  for (const [segment, stat] of counts) {
+    if (stat.count !== maxCount) continue;
+    if (!best || stat.depth < best.depth) best = { segment, depth: stat.depth };
+  }
+  return best?.segment;
+}
+
+function sharesSegment(product: Product, segment: string): boolean {
+  return categoryPaths(product).some((path) => path.includes(segment));
+}
+
+function offDepartment(query: string, product: Product, dominant: string | undefined): boolean {
+  if (OFF_SEGMENT.test(normalizeQuery(query))) return false;
+  const paths = categoryPaths(product);
+  if (!paths.length) return false;
+  const off = paths.some((path) => path.some((segment) => OFF_SEGMENT.test(segment)));
+  if (!off) return false;
+  if (dominant && sharesSegment(product, dominant)) return false;
+  return true;
+}
 
 export function isGroceryQuery(query: string): boolean {
   const normalized = normalizeQuery(query);
   if (!normalized) return false;
   if (categoryFor(normalized)) return true;
-  return GROCERY_WORD.test(normalized);
+  if (GROCERY_WORD.test(normalized)) return true;
+  const stems = GROCERY_WORD.source.replace(/\\b/g, "").replace(/[()]/g, "").split("|");
+  return significantTokens(normalized).some((token) => stems.some((stem) => wordHasToken(token, stem)));
 }
 
 function offCategory(query: string, product: Product): boolean {
@@ -294,8 +459,13 @@ function offCategory(query: string, product: Product): boolean {
 /** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
 export function applyQueryRelevance(query: string, products: Product[]): Product[] {
   if (!isGroceryQuery(query)) return products;
+  const dominant = dominantSegment(products, significantTokens(query));
   const marked = products.map((product) => {
-    if (!offCategory(query, product)) return product;
+    const stray =
+      offCategory(query, product) ||
+      (dominant != null && categoryPaths(product).length > 0 && !sharesSegment(product, dominant)) ||
+      offDepartment(query, product, dominant);
+    if (!stray) return product;
     const alerts = [...(product.alerts ?? [])];
     const note = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";
     if (!alerts.includes(note)) alerts.push(note);
