@@ -491,11 +491,14 @@ describe("mapeo de catálogo", () => {
         },
       ],
     });
-    const groups = groupOffers([offer("jumbo", 2000), offer("disco", 5000), offer("vea", 5200), offer("dia", 5400)]);
+    const groups = groupOffers([offer("jumbo", 1000), offer("disco", 5000), offer("vea", 5200), offer("dia", 5400)]);
     const jumbo = groups[0]?.offers.find((row) => row.store === "jumbo");
     assert.equal(jumbo?.outlier, true);
-    assert.match(jumbo?.alert || "", /50%/);
+    assert.equal(jumbo?.product.price, 1000);
+    assert.match(jumbo?.alert || "", /outlier/i);
+    assert.match(jumbo?.alert || "", /3 veces|tercio/);
     assert.equal(groups[0]?.cheapest?.store, "disco");
+    assert.equal(groups[0]?.priceRange?.minPrice, 5000);
     assert.ok((groups[0]?.alerts.length ?? 0) > 0);
   });
 

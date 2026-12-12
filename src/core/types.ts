@@ -107,6 +107,8 @@ export interface Product {
   categories?: string[];
   /** true cuando el producto no es de la categoría que se buscó. */
   unrelated?: boolean;
+  /** El precio por unidad comparable se aleja de la mediana. No cambia el precio publicado. */
+  outlier?: boolean;
   /** Cómo se encontró este producto cuando la búsqueda original no alcanzó. */
   matchedVia?: "original" | "variant" | "brand";
   fallbackQuery?: string;

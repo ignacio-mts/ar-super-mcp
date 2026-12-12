@@ -26,6 +26,9 @@ const VOL_TO_L: Record<string, number> = {
   ml: 0.001,
   mlt: 0.001,
   cc: 0.001,
+  cm3: 0.001,
+  // "2000c" es 2000 cm³. Va última en la alternancia, así "cc" y "cm3" ganan.
+  c: 0.001,
 };
 
 const UNIT_ALT = Object.keys({ ...MASS_TO_KG, ...VOL_TO_L })
@@ -136,7 +139,13 @@ export function fromCents(value: number): number {
 }
 
 function roundAmount(value: number): number {
-  return Math.round(value * 1000) / 1000;
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+/** Más de 3 veces la mediana, o menos de un tercio. */
+export function farFromMedian(value: number, mid: number): boolean {
+  if (!(mid > 0) || !(value > 0)) return false;
+  return value > mid * 3 || value * 3 < mid;
 }
 
 export interface PackSize {
@@ -149,8 +158,9 @@ export interface PackSize {
 function pack(size: PackSize, price: number): UnitPrice | null {
   const { amount, unit } = size;
   if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(price) || price < 0) return null;
+  // El precio se divide por la cantidad entera. Redondear antes (13,5 g → 0,014 kg) cambia el $/kg.
+  const pricePerUnit = round2(price / amount);
   const normalized = roundAmount(amount);
-  const pricePerUnit = round2(price / normalized);
   const amountLabel = Number.isInteger(normalized) ? String(normalized) : String(normalized).replace(".", ",");
   const rolls = size.rolls && size.rolls > 0 ? size.rolls : undefined;
   const metersPerRoll = size.metersPerRoll && size.metersPerRoll > 0 ? roundAmount(size.metersPerRoll) : undefined;
@@ -194,6 +204,7 @@ function parseNumber(raw: string): number {
 }
 
 const ROLL_WORD = String.raw`(?:rollos|rollo|unidades|unidad|uni|un|uds|ud|u)`;
+const PIECE_WORD = String.raw`(?:unidades|unidad|uni|un|uds|ud|u)`;
 
 function rollCount(source: string): number | undefined {
   const labeled = [...source.matchAll(new RegExp(String.raw`(\d+)\s*${ROLL_WORD}\b`, "gi"))];
@@ -258,8 +269,37 @@ function parseCount(source: string): PackSize | null {
   return { amount: count, unit: "un", rolls: count };
 }
 
+function pieceAfter(source: string, end: number): boolean {
+  return new RegExp(String.raw`^\s*${PIECE_WORD}\b`, "i").test(source.slice(end));
+}
+
+/**
+ * "x6", "x 6" o "pack x 6" al lado de un volumen. No cuenta "x 6 un":
+ * esas son unidades adentro del paquete, no envases que se multiplican.
+ */
+function packMultiplier(source: string): number | undefined {
+  const marker = new RegExp(String.raw`(?:pack\s+)?[x×]\s*(\d+)\b`, "gi");
+  let count: number | undefined;
+  for (const hit of source.matchAll(marker)) {
+    if (hit.index == null) continue;
+    if (pieceAfter(source, hit.index + hit[0].length)) continue;
+    const value = Number(hit[1]);
+    if (value >= 2 && value <= 48) count = value;
+  }
+  return count;
+}
+
+/** "x kg" / "x Kg." es el precio por un kilo, no un paquete de N kilos. */
+export function nameSaysPerKilo(name: string): boolean {
+  return /(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/i.test(name);
+}
+
 export function parsePackSize(text: string): PackSize | null {
-  const source = text.toLowerCase().replace(/\s+/g, " ").replace(/ud\./g, "ud");
+  const source = text
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/ud\./g, "ud")
+    .replace(/cm³/g, "cm3");
   const length = parseLength(source);
   if (length) return length;
   const multiA = source.match(
@@ -273,24 +313,32 @@ export function parsePackSize(text: string): PackSize | null {
   }
   const grid = parsePaperGrid(source);
   if (grid) return grid;
-  // "210 grs x 6 un" es el peso del paquete, con 6 unidades adentro. No se multiplica.
-  // "6 x 210 g" y "pack 6 x 210 g" ya los tomó multiA y sí se multiplican.
+  // "473mlx6" es 6 latas. "210 grs x 6 un" es el peso del paquete, con 6 unidades adentro.
   const multiB = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[x×]\s*(\d+(?:[.,]\d+)?)`, "i"),
   );
-  if (multiB) {
+  if (multiB && multiB.index != null) {
     const each = parseNumber(multiB[1]);
+    const count = parseNumber(multiB[3]);
     const base = toBase(each, multiB[2]);
-    if (base && parseNumber(multiB[3]) > 0) return base;
+    if (base && count > 0) {
+      if (pieceAfter(source, multiB.index + multiB[0].length)) return base;
+      if (count >= 2 && count <= 48) return { amount: base.amount * count, unit: base.unit };
+      return base;
+    }
   }
   const matches = [...source.matchAll(SINGLE)];
   if (matches.length > 0) {
     const last = matches[matches.length - 1];
     const quantity = parseNumber(last[1]);
     const base = toBase(quantity, last[2]);
-    if (base) return base;
+    if (base) {
+      const times = packMultiplier(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
+      if (times) return { amount: base.amount * times, unit: base.unit };
+      return base;
+    }
   }
-  if (/(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/.test(source)) return { amount: 1, unit: "kg" };
+  if (nameSaysPerKilo(source)) return { amount: 1, unit: "kg" };
   return parsePaperGrid(source) ?? parseCount(source);
 }
 
@@ -428,7 +476,10 @@ export function sanePackUnit(input: {
   }
   const tinyDrink = unit.unit === "l" && unit.amount < 0.05 && (drink || formatIsLiter);
   const absurdLiter = unit.unit === "l" && unit.pricePerUnit > 50000;
-  const absurdMass = unit.unit === "kg" && unit.pricePerUnit > 200000;
+  // 75 g de chocolate a un precio alto sigue siendo ese paquete. 200 g a más de
+  // $200.000/kg no se sabe si el precio publicado es por kilo.
+  const statedTinyPack = unit.unit === "kg" && unit.amount > 0 && unit.amount < 0.1;
+  const absurdMass = unit.unit === "kg" && unit.pricePerUnit > 200000 && !statedTinyPack;
   if (absurdMass) {
     return { alert: "No se puede saber si el precio publicado es por kilo. No se inventa la unidad." };
   }

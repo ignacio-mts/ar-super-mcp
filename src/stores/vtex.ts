@@ -1,5 +1,5 @@
 import { httpClient } from "../core/http.js";
-import { applyQueryRelevance, searchWithFallback } from "../core/fallback.js";
+import { applyQueryRelevance, markUnitPriceOutliers, searchWithFallback } from "../core/fallback.js";
 import {
   combineUnitPrices,
   fromCents,
@@ -7,6 +7,8 @@ import {
   normalizePostal,
   normalizeShelfPrices,
   pesosFromMaybeCents,
+  nameSaysPerKilo,
+  parsePackSize,
   priceSpan,
   publishPrice,
   round2,
@@ -134,9 +136,9 @@ export function mapVtexProduct(
     prices.price,
   );
   const fromMeasure = unitPriceFromMeasurement(item, prices.price);
-  const fromShelf = shelfPerKilogram(item, raw, name, prices.price);
+  const weighed = shelfPerKilogram(item, raw, name, prices.price);
   const picked =
-    fromShelf || fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
+    weighed.unit || fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
   const sane = sanePackUnit({ name, price: prices.price, unit: picked });
   const unit = sane.unit;
   if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox")) {
@@ -153,6 +155,7 @@ export function mapVtexProduct(
     prices.listPrice,
   );
   const alerts: string[] = [];
+  if (weighed.alert) alerts.push(weighed.alert);
   if (sane.alert) alerts.push(sane.alert);
   if (!available) alerts.push("Sin stock");
   const shelf = publishPrice(prices.price);
@@ -264,35 +267,101 @@ export function unlistedCatalogProduct(product: Product): Product {
   };
 }
 
+function namedKilograms(name: string): number | undefined {
+  if (nameSaysPerKilo(name) || nameSaysApproximate(name)) return undefined;
+  const parsed = parsePackSize(name);
+  return parsed?.unit === "kg" ? parsed.amount : undefined;
+}
+
+function massLabel(kg: number): string {
+  if (kg >= 1) return `${String(round2(kg)).replace(".", ",")} kg`;
+  const grams = round2(kg * 1000);
+  return `${String(grams).replace(".", ",")} g`;
+}
+
+/** La ficha dice que el precio ya está expresado por 1 kg (no por la pieza). */
+function gramajePricesPerKilo(raw: Record<string, unknown>): boolean {
+  const factorRaw = specString(raw, "Gramaje factor de conversión");
+  if (!factorRaw) return false;
+  const factor = Number(factorRaw.replace(",", "."));
+  if (!Number.isFinite(factor) || Math.abs(factor - 1) > 0.05) return false;
+  const text = `${specString(raw, "Gramaje de unidad de medida") || ""} ${specString(raw, "Gramaje descripción de medida") || ""}`.toLowerCase();
+  return /a\s*1\s*k(?:g|ilo)|por\s*k(?:g|ilo)/.test(text);
+}
+
 /**
- * Pesable: measurementUnit kg con unitMultiplier menor a 1, o sellingUnit/priceUnit en kilo.
- * "Aprox 200 Grs" también. El precio de góndola ya es por kilo; los gramos del nombre no se usan.
- * Si measurementUnit es kg y el multiplicador es 1 o más, ese es el peso, no el del nombre.
+ * "UnidaddeMedida: 1 Kg" en Día es la unidad del precio de referencia.
+ * Si PrecioPorUnd coincide con el precio de góndola, ese precio ya es por kilo.
+ * Si el nombre trae un peso (85 g, 150 g), la ficha es la leyenda por kilo y no pisa el paquete.
+ */
+function sheetPriceIsPerKilo(raw: Record<string, unknown>, price: number, named: number | undefined): boolean {
+  if (named != null) return false;
+  const medida = specString(raw, "UnidaddeMedida");
+  if (!medida) return false;
+  const parsed = parsePackSize(medida);
+  if (!(parsed?.unit === "kg" && Math.abs(parsed.amount - 1) < 0.05)) return false;
+  const perUnit = specString(raw, "PrecioPorUnd");
+  if (!perUnit || !(price > 0)) return true;
+  const value = Number(perUnit.replace(/\./g, "").replace(",", "."));
+  if (!Number.isFinite(value)) return true;
+  const plain = Number(perUnit.replace(",", "."));
+  const candidate = Math.abs(plain - price) <= Math.abs(value - price) ? plain : value;
+  return Math.abs(candidate - price) / price <= 0.08;
+}
+
+/**
+ * measurementUnit kg no siempre es el peso que se paga.
+ * Un paso menor a 1 (jamón 0,2, queso 0,1) o un "x kg" es el precio por kilo.
+ * Un multiplicador de 2 o 3 sin ese peso en el nombre es el peso estimado de la pieza:
+ * el precio publicado sigue siendo por kilo. Si el nombre declara ese mismo peso
+ * (queso 2 kg) y la ficha no dice "a 1 kg", el precio es del paquete.
+ * Si el nombre trae el paso (tomate 500 g y unitMultiplier 0,5) y la cadena igual
+ * lo vende por kilo, se publica por kilo y se avisa.
  */
 function shelfPerKilogram(
   item: Record<string, unknown>,
   raw: Record<string, unknown>,
   name: string,
   price: number,
-): UnitPrice | undefined {
+): { unit?: UnitPrice; alert?: string } {
   const measurement = String(item.measurementUnit || "").trim().toLowerCase();
   const multiplier = Number(item.unitMultiplier);
-  const fractionalKg =
-    (measurement === "kg" || measurement === "kgs") && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1;
+  const isKg = measurement === "kg" || measurement === "kgs";
   const selling = [item.sellingUnit, item.priceUnit, raw.sellingUnit, raw.priceUnit]
     .map((value) => (value == null ? "" : String(value)))
     .join(" ")
     .toLowerCase();
   const sellingKg = /\b(kg|kgs|kilo|kilos)\b/.test(selling);
-  if (fractionalKg || sellingKg || nameSaysApproximate(name)) {
-    return unitPricePerKilo(price, fractionalKg || sellingKg ? "vtex:measurementUnit" : "nombre:aprox");
+  const named = namedKilograms(name);
+  const perKiloSheet = sheetPriceIsPerKilo(raw, price, named) || gramajePricesPerKilo(raw);
+  const matchesName =
+    named != null && Number.isFinite(multiplier) && multiplier > 0 && Math.abs(named - multiplier) / multiplier <= 0.08;
+
+  if (sellingKg) return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
+  if (nameSaysApproximate(name) && !isKg) return { unit: unitPricePerKilo(price, "nombre:aprox") };
+  if (nameSaysPerKilo(name) || perKiloSheet) {
+    return { unit: unitPricePerKilo(price, isKg || perKiloSheet ? "vtex:measurementUnit" : "nombre:aprox") };
   }
-  if ((measurement === "kg" || measurement === "kgs") && Number.isFinite(multiplier) && multiplier >= 1) {
-    const priced = unitPriceFromFactor(multiplier, "kg", price);
-    if (!priced) return undefined;
-    return { ...priced, confidence: "inferred", specSource: "vtex:measurementUnit" };
+  if (isKg && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1) {
+    const unit = unitPricePerKilo(price, "vtex:measurementUnit");
+    if (matchesName && named != null) {
+      return {
+        unit,
+        alert: `El nombre dice ${massLabel(named)} y la cadena lo marca pesable por kilo. El precio publicado queda por kilo.`,
+      };
+    }
+    return { unit };
   }
-  return undefined;
+  if (isKg && Number.isFinite(multiplier) && multiplier >= 1 && named == null) {
+    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
+  }
+  // 2,700 kg no es un paquete numerado (eso es el queso de 2 kg). Es el peso estimado
+  // de la pieza, el mismo dato que el gramaje "a 1 kg" del pollo fresco.
+  const wholeMultiplier = Math.abs(multiplier - Math.round(multiplier)) < 0.001;
+  if (isKg && Number.isFinite(multiplier) && multiplier >= 1 && matchesName && !wholeMultiplier) {
+    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
+  }
+  return {};
 }
 
 function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {
@@ -310,6 +379,15 @@ function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) 
   if (unit === "l" || unit === "lt") return unitPriceFromFactor(multiplier, "l", price);
   if (unit === "ml") return unitPriceFromFactor(multiplier, "ml", price);
   return undefined;
+}
+
+/**
+ * intelligent-search responde [] y un redirect cuando la palabra es una categoría
+ * ("chocolate", "pollo", "lavandina"). Un array vacío no es un resultado: hay que
+ * seguir con el fulltext de catalog_system. Vale para cualquier término, no para una lista.
+ */
+export function intelligentSearchFound(products: Product[] | null): boolean {
+  return (products?.length ?? 0) > 0;
 }
 
 export class VtexStore implements StoreAdapter {
@@ -341,7 +419,7 @@ export class VtexStore implements StoreAdapter {
     const found = await searchWithFallback(query, limit, (text, count) =>
       this.searchPath(text, count, ctx.sort, segment, ctx.sellerId),
     );
-    const products = applyQueryRelevance(query, found.products);
+    const products = markUnitPriceOutliers(applyQueryRelevance(query, found.products));
     const via =
       found.matchedVia === "brand"
         ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
@@ -353,7 +431,9 @@ export class VtexStore implements StoreAdapter {
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(products.map((product) => (product.available && !product.unrelated ? product.price : null))),
+      priceRange: priceSpan(
+        products.map((product) => (product.available && !product.unrelated && !product.outlier ? product.price : null)),
+      ),
       postalCode,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
@@ -504,11 +584,17 @@ export class VtexStore implements StoreAdapter {
     hideUnavailable = true,
   ): Promise<Product[]> {
     const intelligent = await this.searchIntelligent(query, limit, sort, segment, sellerId, hideUnavailable);
-    if (intelligent) return intelligent;
+    if (intelligentSearchFound(intelligent)) return intelligent ?? [];
     const to = Math.max(0, limit - 1);
     const order = sortParam(sort);
     const url = `${this.config.baseUrl}/api/catalog_system/pub/products/search/${encodeURIComponent(query)}?_from=0&_to=${to}${order}`;
-    return this.readProducts(url, segment, sellerId);
+    try {
+      const catalog = await this.readProducts(url, segment, sellerId);
+      if (catalog.length) return catalog;
+    } catch {
+      // El fulltext del catálogo no respondió. Siguen las variantes de la búsqueda.
+    }
+    return [];
   }
 
   private async searchIntelligent(

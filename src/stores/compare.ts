@@ -1,5 +1,5 @@
-import { normalizeQuery } from "../core/fallback.js";
-import { normalizePostal, priceSpan, round2 } from "../core/money.js";
+import { applyQueryRelevance, normalizeQuery } from "../core/fallback.js";
+import { farFromMedian, normalizePostal, priceSpan, round2 } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
 
@@ -104,16 +104,21 @@ function median(values: number[]): number {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function inPriceRange(offer: CompareOffer): number | null {
+  if (!offer.product.available || offer.product.unrelated || offer.outlier || offer.product.outlier) return null;
+  return offer.product.price;
+}
+
 function markOutliers(group: CompareGroup): void {
-  const pool = group.offers.filter(usablePrice);
+  const pool = group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated);
   if (pool.length < 3) return;
   const values = pool.map((offer) => offerValue(offer, group.comparableUnit));
   const mid = median(values);
   if (!(mid > 0)) return;
   for (const offer of pool) {
     const value = offerValue(offer, group.comparableUnit);
-    if (value < mid * 0.5) {
-      const alert = `Precio ${round2(value)} menor al 50% de la mediana del grupo (${round2(mid)}).`;
+    if (farFromMedian(value, mid)) {
+      const alert = `Outlier: precio ${round2(value)} alejado de la mediana del grupo (${round2(mid)}), más de 3 veces o menos de un tercio.`;
       offer.outlier = true;
       offer.alert = alert;
       group.alerts.push(`${offer.storeName}: ${alert}`);
@@ -206,9 +211,7 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       .slice()
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     const best = ranked[0];
-    group.priceRange = priceSpan(
-      group.offers.map((offer) => (offer.product.available && !offer.product.unrelated ? offer.product.price : null)),
-    );
+    group.priceRange = priceSpan(group.offers.map(inPriceRange));
     if (best && best.product.price != null) {
       group.cheapest = {
         store: best.store,
@@ -259,6 +262,9 @@ export async function compareSearch(
   );
   await backfillByEan(stores, results, errors, query, { ...ctx, postalCode });
   enrichComparedProducts(results);
+  for (const result of results) {
+    result.products = applyQueryRelevance(query, result.products);
+  }
   const groups = groupOffers(results);
   const fallbackNotes = results
     .filter((result) => result.matchedVia === "brand" || result.matchedVia === "variant")
@@ -268,11 +274,7 @@ export async function compareSearch(
         : `${result.storeName}: sin resultados para "${query}". Se usó "${result.fallbackQuery}".`,
     );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
-  const priceRange = priceSpan(
-    groups.flatMap((group) =>
-      group.offers.map((offer) => (offer.product.available && !offer.product.unrelated ? offer.product.price : null)),
-    ),
-  );
+  const priceRange = priceSpan(groups.flatMap((group) => group.offers.map(inPriceRange)));
   return {
     query,
     postalCode,
@@ -286,7 +288,7 @@ export async function compareSearch(
       "El precio por kg, litro, metro o unidad se usa cuando todas las ofertas del grupo declaran la misma unidad. Si el nombre trae metros, rollos, g, kg, ml, l o cc y el catálogo no trae unidad, se parsea del nombre.",
       "Las promos de cantidad no se acumulan: el precio efectivo es el de la mejor promo sola. Los banners (Hasta N% off, Cyber Monday) y los descuentos de tarjeta no bajan ese precio.",
       "Si el precio de lista es mayor que el de venta y no hay otra promo que lo explique, se agrega una promo precio_rebajado.",
-      "Un precio menor al 50% de la mediana del grupo se marca como outlier y no gana la comparación.",
+      "Un precio por unidad a más de 3 veces la mediana del grupo, o a menos de un tercio, se marca como outlier y sale del rango. El precio publicado no cambia.",
     ],
   };
 }

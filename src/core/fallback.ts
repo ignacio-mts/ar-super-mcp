@@ -1,3 +1,4 @@
+import { farFromMedian, round2 } from "./money.js";
 import type { Product } from "./types.js";
 
 export interface CategoryBrands {
@@ -472,4 +473,49 @@ export function applyQueryRelevance(query: string, products: Product[]): Product
     return { ...product, unrelated: true, alerts };
   });
   return [...marked.filter((product) => !product.unrelated), ...marked.filter((product) => product.unrelated)];
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Entre los resultados relacionados que comparten unidad, un precio por unidad
+ * a más de 3 veces la mediana o a menos de un tercio queda marcado. El precio
+ * de góndola no se toca: solo sale del priceRange.
+ */
+export function markUnitPriceOutliers(products: Product[]): Product[] {
+  const groups = new Map<string, Product[]>();
+  for (const product of products) {
+    if (!product.available || product.unrelated) continue;
+    const unit = product.unit;
+    if (!unit || !(unit.pricePerUnit > 0)) continue;
+    const list = groups.get(unit.unit) ?? [];
+    list.push(product);
+    groups.set(unit.unit, list);
+  }
+  const notes = new Map<Product, string>();
+  for (const group of groups.values()) {
+    if (group.length < 3) continue;
+    const mid = median(group.map((product) => product.unit!.pricePerUnit));
+    for (const product of group) {
+      const value = product.unit!.pricePerUnit;
+      if (!farFromMedian(value, mid)) continue;
+      notes.set(
+        product,
+        `Outlier: el precio por ${product.unit!.unit} (${round2(value)}) se aleja de la mediana de la búsqueda (${round2(mid)}), más de 3 veces o menos de un tercio.`,
+      );
+    }
+  }
+  if (!notes.size) return products;
+  return products.map((product) => {
+    const note = notes.get(product);
+    if (!note) return product;
+    const alerts = [...(product.alerts ?? [])];
+    if (!alerts.includes(note)) alerts.push(note);
+    return { ...product, outlier: true, alerts, price: product.price };
+  });
 }
