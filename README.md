@@ -215,9 +215,19 @@ El token de confirmación dura 30 minutos, se usa una vez y se invalida si cambi
 npm test
 npm run smoke
 npm run smoke -- yerba
+npm run fixtures:record
+npm run smoke:live
 ```
 
-`npm test` no sale a la red. `npm run smoke` busca "leche" (o el texto que le pases) en cada cadena. Sale con código 1 solo si fallan Coto, ChangoMás o Carrefour.
+`npm test` no sale a la red. Compila y corre las rondas de QA, las invariantes y la cinta dorada de `test/fixtures/`. Esa cinta es la respuesta real de cada cadena, recortada, y el test la vuelve a pasar por el mismo código. Si cambia un tamaño, una unidad o quién entra al rango, el test falla.
+
+`npm run fixtures:record` vuelve a bajar la canasta (pollo, azúcar, té, atún, manzana, papas, galletitas, yerba, leche, arroz, aceite, fideos, cerveza, agua, lavandina, jabón en polvo, queso, huevos, café, harina) en las siete cadenas, más los casos de la ronda 13. Necesitás salida a internet.
+
+`npm run smoke` busca "leche" (o el texto que le pases) en cada cadena. Sale con código 1 solo si fallan Coto, ChangoMás o Carrefour.
+
+`npm run smoke:live` busca la canasta en vivo, corre las invariantes y escribe `reports/smoke-live.md`. Sale con código 1 si alguna se rompe. No forma parte de `npm test`: es el control diario, no la suite offline.
+
+En GitHub Actions, cada push y cada PR corren `npm ci`, `npm run build` y `npm test`. Una vez por día, y cuando lo disparás a mano, corre `smoke:live` y sube el informe.
 
 ## Licencia
 

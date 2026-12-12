@@ -1,5 +1,5 @@
 import { httpClient } from "../core/http.js";
-import { applyQueryRelevance, markUnitPriceOutliers, searchWithFallback } from "../core/fallback.js";
+import { applyQueryRelevance, markUnitPriceOutliers, priceUnlessUnrelated, searchWithFallback } from "../core/fallback.js";
 import {
   combineUnitPrices,
   fromCents,
@@ -10,6 +10,7 @@ import {
   nameSaysPerKilo,
   nameSaysPackage,
   parsePackSize,
+  pieceCountBesideSize,
   priceSpan,
   publishPrice,
   round2,
@@ -36,6 +37,30 @@ import type {
   UnitPrice,
 } from "../core/types.js";
 
+/**
+ * "80 g 3 u" en el nombre es 80 g. Si el gramaje es ~3 veces eso, la ficha confirma
+ * que 80 g es cada unidad y el total es el gramaje. Si el gramaje coincide con el
+ * tamaño del nombre (210 g 4 u con factor 0,21, o 240 g 3 u con factor 0,24), no se multiplica.
+ */
+function corroboratePieceCount(
+  name: string,
+  fromName: UnitPrice | undefined,
+  fromGramaje: UnitPrice | undefined,
+): UnitPrice | undefined {
+  const pieces = pieceCountBesideSize(name);
+  if (!pieces || !fromName || !fromGramaje) return undefined;
+  if (fromName.unit !== "kg" && fromName.unit !== "l") return undefined;
+  if (fromGramaje.unit !== fromName.unit) return undefined;
+  if (fromName.amount <= 0) return undefined;
+  const ratio = fromGramaje.amount / fromName.amount;
+  if (!(ratio > 1.2) || Math.abs(ratio - pieces) / pieces > 0.08) return undefined;
+  return {
+    ...fromGramaje,
+    confidence: "verified",
+    specSource: fromGramaje.specSource || "vtex:gramaje",
+  };
+}
+
 export interface VtexConfig {
   id: string;
   name: string;
@@ -50,6 +75,10 @@ interface Segment {
 }
 
 const segments = new Map<string, { expires: number; value: Segment | null }>();
+
+export function clearVtexSegmentCache(): void {
+  segments.clear();
+}
 
 function specString(product: Record<string, unknown>, key: string): string | undefined {
   const value = product[key];
@@ -147,7 +176,9 @@ export function mapVtexProduct(
   const fromMeasure = published != null ? unitPriceFromMeasurement(item, published) : undefined;
   const measuredContent = catalogContent(item, fromMeasure);
   const fromReference = published != null ? unitFromReferencePrice(raw, name, published) : undefined;
+  const corroborated = corroboratePieceCount(name, fromName ?? fromSpecs, fromGramaje);
   let picked =
+    corroborated ||
     weighed.unit ||
     (measuredContent && fromName && measuredContent.unit !== fromName.unit ? measuredContent : undefined) ||
     fromReference ||
@@ -529,9 +560,7 @@ export class VtexStore implements StoreAdapter {
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(
-        products.map((product) => (product.available && !product.unrelated && !product.outlier ? product.price : null)),
-      ),
+      priceRange: priceSpan(products.map((product) => (product.outlier ? null : priceUnlessUnrelated(product)))),
       postalCode,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

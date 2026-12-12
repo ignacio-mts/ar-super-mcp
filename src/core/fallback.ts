@@ -1,6 +1,13 @@
 import { farFromMedian, round2 } from "./money.js";
 import type { Product } from "./types.js";
 
+/** Precio que puede entrar a un rango. Un producto no relacionado nunca entra. */
+export function priceUnlessUnrelated(product: Product): number | null {
+  if (product.unrelated || !product.available || product.priceReliable === false) return null;
+  const price = product.price ?? 0;
+  return price > 0 ? price : null;
+}
+
 export interface CategoryBrands {
   id: string;
   /** Frases normalizadas que disparan el mapa. */
@@ -170,6 +177,9 @@ function wordMatches(word: string, token: string): boolean {
   if (word === token) return true;
   if (word.startsWith(token) && inflection(word.slice(token.length))) return true;
   if (token.startsWith(word) && word.length >= 3 && inflection(token.slice(word.length))) return true;
+  // "arroz" y "arroces": la zeta del singular pasa a ces.
+  if (token.endsWith("z") && word === `${token.slice(0, -1)}ces`) return true;
+  if (word.endsWith("z") && token === `${word.slice(0, -1)}ces`) return true;
   return false;
 }
 
@@ -379,6 +389,8 @@ const APPLIANCE =
 const NON_FOOD_CATEGORY = /electro|tecnolog|bazar|ferreter|textil|indumentaria|libreria|juguete|electronica/;
 const FOOD_CATEGORY = /almacen|lacteo|queso|bebida|fresco|verdul|carnic|panader|fiambre|congelad|desayuno|limpieza|perfumer|arroz|fideo/;
 const FOOD_TOP = /almacen|fresco|fruta|verdul|carnic|panader|fiambre|lacteo|bebida|desayuno|congelad|comestible|infusion/;
+/** Fresco, congelado o carnicería: un bocadito o un nugget sigue siendo ese alimento. */
+const SAME_FOOD_TOP = /fresco|congelad|carnic|ave|fiambre/;
 const GENERIC_SEGMENT = new Set(["almacen", "frescos", "alimentos", "comestibles", "supermercado"]);
 const OFF_SEGMENT = /mascota|golosina|confite|chocolate|electro|bazar|juguete|librer|textil|indumentaria|ferreter|snack|perfum|cuidado|limpieza|hogar/;
 const FLAVOR_WORD = /^(sabor|aroma|saboriz.*)$/;
@@ -509,10 +521,25 @@ function mixedShelf(segment: string, query: string): boolean {
   return significantTokens(query).some((token) => wordHasToken(segment, token) || wordHasToken(token, segment));
 }
 
-/** El nombre propio (edulcorante, stevia) gana al estante mixto que también dice la búsqueda. */
+/** Un segmento nombra la búsqueda sin ser un estante mixto ("arroz", "arroces", no "arroz y legumbres"). */
+function pureQuerySegment(segment: string, query: string): boolean {
+  if (mixedShelf(segment, query)) return false;
+  const tokens = significantTokens(query);
+  if (!tokens.length) return false;
+  const lead = segmentLead(segment);
+  if (lead && tokens.some((token) => wordHasToken(lead, token) || wordHasToken(token, lead))) return true;
+  return tokens.some((token) => wordHasToken(segment, token) || wordHasToken(token, segment));
+}
+
+/**
+ * El nombre propio (edulcorante, stevia) gana al estante mixto que también dice la búsqueda.
+ * No gana si otra rama del mismo producto es la búsqueda sola ("arroz" debajo de "arroz y legumbres").
+ */
 function headLosesToMixedShelf(product: Product, query: string): boolean {
   if (headMatchesQuery(product, query)) return false;
-  return categoryPaths(product).some((path) => path.some((segment) => mixedShelf(segment, query)));
+  const paths = categoryPaths(product);
+  if (paths.some((path) => path.some((segment) => pureQuerySegment(segment, query)))) return false;
+  return paths.some((path) => path.some((segment) => mixedShelf(segment, query)));
 }
 
 function topSegment(product: Product): string | undefined {
@@ -599,12 +626,26 @@ function categoryLedByQuery(product: Product, query: string): boolean {
   return false;
 }
 
+/**
+ * Un preparado del mismo alimento en fresco, congelados o carnicería (nuggets de pollo,
+ * bocaditos) sigue siendo la búsqueda. Una tostada o una sidra, en otro pasillo, no.
+ */
+function sameFoodForm(product: Product, query: string): boolean {
+  if (nameMissesQuery(product, query) || modifierOnly(product, query) || offShelf(product)) return false;
+  const top = topSegment(product);
+  return top != null && SAME_FOOD_TOP.test(top);
+}
+
 /** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
 export function applyQueryRelevance(query: string, products: Product[]): Product[] {
   if (!isGroceryQuery(query) && !foodResultSet(products, query)) return products;
   const tokens = significantTokens(query);
-  const dominant = dominantSegment(products, tokens);
-  const family = dominantSegment(products, tokens, true);
+  const focused = products.filter(
+    (product) => !offShelf(product) && (headMatchesQuery(product, query) || categoryLedByQuery(product, query)),
+  );
+  const pool = focused.length ? focused : products;
+  const dominant = dominantSegment(pool, tokens);
+  const family = dominantSegment(pool, tokens, true);
   const department = dominantTop(products, query);
   const marked = products.map((product) => {
     const categoryMiss =
@@ -612,18 +653,21 @@ export function applyQueryRelevance(query: string, products: Product[]): Product
     const mixed = headLosesToMixedShelf(product, query);
     const inFamily =
       !mixed && ((family != null && sharesSegment(product, family)) || categoryLedByQuery(product, query));
+    const sameForm = sameFoodForm(product, query);
     const otherDepartment =
       department != null &&
       !headMatchesQuery(product, query) &&
       topSegment(product) != null &&
-      topSegment(product) !== department;
+      topSegment(product) !== department &&
+      !inFamily &&
+      !sameForm;
     const stray =
       offCategory(query, product) ||
       offDepartment(query, product, dominant) ||
       modifierOnly(product, query) ||
       otherDepartment ||
       (nameMissesQuery(product, query) && !inFamily) ||
-      (categoryMiss && !headMatchesQuery(product, query) && !inFamily);
+      (categoryMiss && !headMatchesQuery(product, query) && !inFamily && !sameForm);
     if (!stray) return product;
     const alerts = [...(product.alerts ?? [])];
     const note = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";

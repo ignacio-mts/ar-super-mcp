@@ -1,0 +1,612 @@
+{
+  "cases": [
+    {
+      "id": "r13-changomas-pan-panchos",
+      "products": 1
+    },
+    {
+      "id": "r13-changomas-pan-hamburguesas",
+      "products": 1
+    },
+    {
+      "id": "r13-changomas-atun-check",
+      "products": 1
+    },
+    {
+      "id": "r13-changomas-te",
+      "products": 8
+    },
+    {
+      "id": "changomas-pollo",
+      "products": 8
+    },
+    {
+      "id": "changomas-azucar",
+      "products": 8
+    },
+    {
+      "id": "changomas-te",
+      "products": 8
+    },
+    {
+      "id": "changomas-atun",
+      "products": 8
+    },
+    {
+      "id": "changomas-manzana",
+      "products": 8
+    },
+    {
+      "id": "changomas-papas",
+      "products": 8
+    },
+    {
+      "id": "changomas-galletitas",
+      "products": 8
+    },
+    {
+      "id": "changomas-yerba",
+      "products": 8
+    },
+    {
+      "id": "changomas-leche",
+      "products": 8
+    },
+    {
+      "id": "changomas-arroz",
+      "products": 8
+    },
+    {
+      "id": "changomas-aceite",
+      "products": 8
+    },
+    {
+      "id": "changomas-fideos",
+      "products": 8
+    },
+    {
+      "id": "changomas-cerveza",
+      "products": 8
+    },
+    {
+      "id": "changomas-agua",
+      "products": 8
+    },
+    {
+      "id": "changomas-lavandina",
+      "products": 8
+    },
+    {
+      "id": "changomas-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "changomas-queso",
+      "products": 8
+    },
+    {
+      "id": "changomas-huevos",
+      "products": 8
+    },
+    {
+      "id": "changomas-cafe",
+      "products": 8
+    },
+    {
+      "id": "changomas-harina",
+      "products": 8
+    },
+    {
+      "id": "r13-carrefour-opera",
+      "products": 6
+    },
+    {
+      "id": "carrefour-pollo",
+      "products": 8
+    },
+    {
+      "id": "carrefour-azucar",
+      "products": 8
+    },
+    {
+      "id": "carrefour-te",
+      "products": 8
+    },
+    {
+      "id": "carrefour-atun",
+      "products": 8
+    },
+    {
+      "id": "carrefour-manzana",
+      "products": 8
+    },
+    {
+      "id": "carrefour-papas",
+      "products": 8
+    },
+    {
+      "id": "carrefour-galletitas",
+      "products": 8
+    },
+    {
+      "id": "carrefour-yerba",
+      "products": 8
+    },
+    {
+      "id": "carrefour-leche",
+      "products": 8
+    },
+    {
+      "id": "carrefour-arroz",
+      "products": 8
+    },
+    {
+      "id": "carrefour-aceite",
+      "products": 8
+    },
+    {
+      "id": "carrefour-fideos",
+      "products": 8
+    },
+    {
+      "id": "carrefour-cerveza",
+      "products": 8
+    },
+    {
+      "id": "carrefour-agua",
+      "products": 8
+    },
+    {
+      "id": "carrefour-lavandina",
+      "products": 8
+    },
+    {
+      "id": "carrefour-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "carrefour-queso",
+      "products": 8
+    },
+    {
+      "id": "carrefour-huevos",
+      "products": 8
+    },
+    {
+      "id": "carrefour-cafe",
+      "products": 8
+    },
+    {
+      "id": "carrefour-harina",
+      "products": 8
+    },
+    {
+      "id": "r13-dia-pollo",
+      "products": 8
+    },
+    {
+      "id": "r13-dia-galletitas",
+      "products": 8
+    },
+    {
+      "id": "r13-dia-arroz",
+      "products": 8
+    },
+    {
+      "id": "dia-pollo",
+      "products": 8
+    },
+    {
+      "id": "dia-azucar",
+      "products": 8
+    },
+    {
+      "id": "dia-te",
+      "products": 8
+    },
+    {
+      "id": "dia-atun",
+      "products": 8
+    },
+    {
+      "id": "dia-manzana",
+      "products": 8
+    },
+    {
+      "id": "dia-papas",
+      "products": 8
+    },
+    {
+      "id": "dia-galletitas",
+      "products": 8
+    },
+    {
+      "id": "dia-yerba",
+      "products": 8
+    },
+    {
+      "id": "dia-leche",
+      "products": 8
+    },
+    {
+      "id": "dia-arroz",
+      "products": 8
+    },
+    {
+      "id": "dia-aceite",
+      "products": 8
+    },
+    {
+      "id": "dia-fideos",
+      "products": 8
+    },
+    {
+      "id": "dia-cerveza",
+      "products": 8
+    },
+    {
+      "id": "dia-agua",
+      "products": 8
+    },
+    {
+      "id": "dia-lavandina",
+      "products": 8
+    },
+    {
+      "id": "dia-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "dia-queso",
+      "products": 8
+    },
+    {
+      "id": "dia-huevos",
+      "products": 8
+    },
+    {
+      "id": "dia-cafe",
+      "products": 8
+    },
+    {
+      "id": "dia-harina",
+      "products": 8
+    },
+    {
+      "id": "coto-pollo",
+      "products": 8
+    },
+    {
+      "id": "coto-azucar",
+      "products": 8
+    },
+    {
+      "id": "coto-te",
+      "products": 8
+    },
+    {
+      "id": "coto-atun",
+      "products": 8
+    },
+    {
+      "id": "coto-manzana",
+      "products": 8
+    },
+    {
+      "id": "coto-papas",
+      "products": 8
+    },
+    {
+      "id": "coto-galletitas",
+      "products": 8
+    },
+    {
+      "id": "coto-yerba",
+      "products": 8
+    },
+    {
+      "id": "coto-leche",
+      "products": 8
+    },
+    {
+      "id": "coto-arroz",
+      "products": 8
+    },
+    {
+      "id": "coto-aceite",
+      "products": 8
+    },
+    {
+      "id": "coto-fideos",
+      "products": 8
+    },
+    {
+      "id": "coto-cerveza",
+      "products": 8
+    },
+    {
+      "id": "coto-agua",
+      "products": 8
+    },
+    {
+      "id": "coto-lavandina",
+      "products": 8
+    },
+    {
+      "id": "coto-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "coto-queso",
+      "products": 8
+    },
+    {
+      "id": "coto-huevos",
+      "products": 8
+    },
+    {
+      "id": "coto-cafe",
+      "products": 8
+    },
+    {
+      "id": "coto-harina",
+      "products": 8
+    },
+    {
+      "id": "jumbo-pollo",
+      "products": 8
+    },
+    {
+      "id": "jumbo-azucar",
+      "products": 8
+    },
+    {
+      "id": "jumbo-te",
+      "products": 8
+    },
+    {
+      "id": "jumbo-atun",
+      "products": 8
+    },
+    {
+      "id": "jumbo-manzana",
+      "products": 8
+    },
+    {
+      "id": "jumbo-papas",
+      "products": 8
+    },
+    {
+      "id": "jumbo-galletitas",
+      "products": 8
+    },
+    {
+      "id": "jumbo-yerba",
+      "products": 8
+    },
+    {
+      "id": "jumbo-leche",
+      "products": 8
+    },
+    {
+      "id": "jumbo-arroz",
+      "products": 8
+    },
+    {
+      "id": "jumbo-aceite",
+      "products": 8
+    },
+    {
+      "id": "jumbo-fideos",
+      "products": 8
+    },
+    {
+      "id": "jumbo-cerveza",
+      "products": 8
+    },
+    {
+      "id": "jumbo-agua",
+      "products": 8
+    },
+    {
+      "id": "jumbo-lavandina",
+      "products": 8
+    },
+    {
+      "id": "jumbo-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "jumbo-queso",
+      "products": 8
+    },
+    {
+      "id": "jumbo-huevos",
+      "products": 8
+    },
+    {
+      "id": "jumbo-cafe",
+      "products": 8
+    },
+    {
+      "id": "jumbo-harina",
+      "products": 8
+    },
+    {
+      "id": "disco-pollo",
+      "products": 8
+    },
+    {
+      "id": "disco-azucar",
+      "products": 8
+    },
+    {
+      "id": "disco-te",
+      "products": 8
+    },
+    {
+      "id": "disco-atun",
+      "products": 8
+    },
+    {
+      "id": "disco-manzana",
+      "products": 8
+    },
+    {
+      "id": "disco-papas",
+      "products": 8
+    },
+    {
+      "id": "disco-galletitas",
+      "products": 8
+    },
+    {
+      "id": "disco-yerba",
+      "products": 8
+    },
+    {
+      "id": "disco-leche",
+      "products": 8
+    },
+    {
+      "id": "disco-arroz",
+      "products": 8
+    },
+    {
+      "id": "disco-aceite",
+      "products": 8
+    },
+    {
+      "id": "disco-fideos",
+      "products": 8
+    },
+    {
+      "id": "disco-cerveza",
+      "products": 8
+    },
+    {
+      "id": "disco-agua",
+      "products": 8
+    },
+    {
+      "id": "disco-lavandina",
+      "products": 8
+    },
+    {
+      "id": "disco-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "disco-queso",
+      "products": 8
+    },
+    {
+      "id": "disco-huevos",
+      "products": 8
+    },
+    {
+      "id": "disco-cafe",
+      "products": 8
+    },
+    {
+      "id": "disco-harina",
+      "products": 8
+    },
+    {
+      "id": "vea-pollo",
+      "products": 8
+    },
+    {
+      "id": "vea-azucar",
+      "products": 8
+    },
+    {
+      "id": "vea-te",
+      "products": 8
+    },
+    {
+      "id": "vea-atun",
+      "products": 8
+    },
+    {
+      "id": "vea-manzana",
+      "products": 8
+    },
+    {
+      "id": "vea-papas",
+      "products": 8
+    },
+    {
+      "id": "vea-galletitas",
+      "products": 8
+    },
+    {
+      "id": "vea-yerba",
+      "products": 8
+    },
+    {
+      "id": "vea-leche",
+      "products": 8
+    },
+    {
+      "id": "vea-arroz",
+      "products": 8
+    },
+    {
+      "id": "vea-aceite",
+      "products": 8
+    },
+    {
+      "id": "vea-fideos",
+      "products": 8
+    },
+    {
+      "id": "vea-cerveza",
+      "products": 8
+    },
+    {
+      "id": "vea-agua",
+      "products": 8
+    },
+    {
+      "id": "vea-lavandina",
+      "products": 8
+    },
+    {
+      "id": "vea-jabon-en-polvo",
+      "products": 8
+    },
+    {
+      "id": "vea-queso",
+      "products": 8
+    },
+    {
+      "id": "vea-huevos",
+      "products": 8
+    },
+    {
+      "id": "vea-cafe",
+      "products": 8
+    },
+    {
+      "id": "vea-harina",
+      "products": 8
+    },
+    {
+      "id": "r13-dia-galletitas-queso",
+      "products": 4
+    },
+    {
+      "id": "r13-dia-yamani",
+      "products": 2
+    },
+    {
+      "id": "r13-changomas-atun-240",
+      "products": 1
+    },
+    {
+      "id": "r13-dia-aceite-oliva",
+      "products": 6
+    }
+  ]
+}

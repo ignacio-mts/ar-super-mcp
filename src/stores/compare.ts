@@ -1,4 +1,4 @@
-import { applyQueryRelevance, normalizeQuery } from "../core/fallback.js";
+import { applyQueryRelevance, normalizeQuery, priceUnlessUnrelated, productHead } from "../core/fallback.js";
 import { farFromMedian, normalizePostal, priceSpan, round2 } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
@@ -32,6 +32,12 @@ export function normalizeEan(ean: string | undefined): string | null {
   const digits = ean.replace(/\D/g, "");
   if (digits.length < 8 || digits.length > 14) return null;
   return digits;
+}
+
+/** Sin stock o sin precio no vota la unidad comparable. Si nadie tiene precio, votan todos. */
+function decidingOffers(offers: CompareOffer[]): CompareOffer[] {
+  const priced = offers.filter(usablePrice);
+  return priced.length ? priced : offers;
 }
 
 function sharedUnit(offers: CompareOffer[]): BaseUnit | null {
@@ -104,9 +110,83 @@ function median(values: number[]): number {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+/**
+ * Único lugar que decide qué precio entra a un rango.
+ * Un grupo no relacionado no aporta. El outlier de la búsqueda no se hereda:
+ * compare lo vuelve a juzgar y lo marca en la oferta.
+ */
 function inPriceRange(offer: CompareOffer): number | null {
-  if (!offer.product.available || offer.product.unrelated || offer.outlier || offer.product.outlier) return null;
-  return offer.product.price;
+  if (offer.outlier) return null;
+  return priceUnlessUnrelated(offer.product);
+}
+
+function leafCategory(product: Product): string {
+  let leaf = "";
+  for (const category of product.categories ?? []) {
+    const parts = category.split("/").map((part) => part.trim().toLowerCase()).filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last && last.length > leaf.length) leaf = last;
+  }
+  return leaf;
+}
+
+/**
+ * Un grupo de una sola oferta no se juzga contra sí mismo. Si hay al menos tres
+ * grupos del mismo tipo (mismo producto, misma hoja de categoría, misma unidad),
+ * el que se va de la mediana sí es outlier.
+ */
+function markCrossGroupOutliers(groups: CompareGroup[]): void {
+  const buckets = new Map<string, CompareGroup[]>();
+  for (const group of groups) {
+    if (group.offers.every((offer) => offer.product.unrelated)) continue;
+    const priced = group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated);
+    if (!priced.length || !group.comparableUnit) continue;
+    const sample = priced[0].product;
+    const key = [group.comparableUnit, productHead(sample) ?? "", leafCategory(sample)].join("|");
+    const list = buckets.get(key) ?? [];
+    list.push(group);
+    buckets.set(key, list);
+  }
+  for (const bucket of buckets.values()) {
+    if (bucket.length < 3) continue;
+    const values = bucket.map((group) => {
+      const offer = group.offers.find((item) => usablePrice(item) && !item.product.unrelated);
+      return offer ? offerValue(offer, group.comparableUnit) : Number.POSITIVE_INFINITY;
+    });
+    const mid = median(values.filter((value) => Number.isFinite(value)));
+    if (!(mid > 0)) continue;
+    bucket.forEach((group, index) => {
+      if (!farFromMedian(values[index], mid)) return;
+      const alert = `Outlier: precio ${round2(values[index])} alejado de la mediana de grupos comparables (${round2(mid)}), más de 3 veces o menos de un tercio.`;
+      for (const offer of group.offers.filter((item) => usablePrice(item) && !item.product.unrelated)) {
+        offer.outlier = true;
+        offer.alert = alert;
+      }
+      group.alerts.push(alert);
+    });
+  }
+}
+
+function publishGroupRange(group: CompareGroup): void {
+  const unrelatedGroup = group.offers.length > 0 && group.offers.every((offer) => offer.product.unrelated);
+  if (unrelatedGroup) {
+    group.priceRange = null;
+    delete group.cheapest;
+    return;
+  }
+  const eligible = group.offers.filter((offer) => usablePrice(offer) && !offer.outlier && !offer.product.unrelated);
+  const ranked = eligible.slice().sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
+  group.priceRange = priceSpan(group.offers.map(inPriceRange));
+  const best = ranked[0];
+  if (best && best.product.price != null) {
+    group.cheapest = {
+      store: best.store,
+      price: best.product.price,
+      ...(group.comparableUnit && best.product.unit
+        ? { unitPrice: offerValue(best, group.comparableUnit), unit: group.comparableUnit }
+        : {}),
+    };
+  }
 }
 
 function markOutliers(group: CompareGroup): void {
@@ -172,21 +252,22 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
   const groups = [...byKey.values(), ...loose];
   for (const group of groups) {
     if (group.ean) {
-      const unit = sharedUnit(group.offers);
-      if (unit && packsAgree(group.offers, unit) && unit !== "un") {
+      const deciding = decidingOffers(group.offers);
+      const unit = sharedUnit(deciding);
+      if (unit && packsAgree(deciding, unit) && unit !== "un") {
         group.comparableUnit = unit;
-      } else if (unit === "un" && packsAgree(group.offers, unit)) {
+      } else if (unit === "un" && packsAgree(deciding, unit)) {
         group.comparableUnit = "un";
-      } else if (everyOfferHasRollPrice(group.offers)) {
+      } else if (everyOfferHasRollPrice(deciding)) {
         group.comparableUnit = "un";
         group.alerts.push(
           "Se compara el precio por rollo. No hay metros equivalentes en todas las cadenas, así que no es una comparación metro a metro.",
         );
-      } else if (unit && !packsAgree(group.offers, unit)) {
+      } else if (unit && !packsAgree(deciding, unit)) {
         group.comparableUnit = null;
         group.alerts.push("El contenido declarado no coincide entre cadenas; se compara el precio del paquete.");
       } else if (!unit) {
-        const kinds = [...new Set(group.offers.map((offer) => offer.product.unit?.unit).filter((kind): kind is BaseUnit => kind != null))];
+        const kinds = [...new Set(deciding.map((offer) => offer.product.unit?.unit).filter((kind): kind is BaseUnit => kind != null))];
         group.comparableUnit = null;
         group.alerts.push(
           kinds.length > 1
@@ -203,26 +284,13 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
         group.alerts.push(`${offer.storeName}: sin stock`);
       }
     }
-    markOutliers(group);
-    const unrelatedGroup = group.offers.length > 0 && group.offers.every((offer) => offer.product.unrelated);
-    const eligible = group.offers.filter((offer) => usablePrice(offer) && !offer.outlier && !offer.product.unrelated && !offer.product.outlier);
-    const ranked = (eligible.length ? eligible : group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated)).slice();
-    ranked.sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     group.offers = group.offers
       .slice()
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
-    const best = ranked[0];
-    group.priceRange = unrelatedGroup ? null : priceSpan(group.offers.map(inPriceRange));
-    if (!unrelatedGroup && best && best.product.price != null) {
-      group.cheapest = {
-        store: best.store,
-        price: best.product.price,
-        ...(group.comparableUnit && best.product.unit
-          ? { unitPrice: offerValue(best, group.comparableUnit), unit: group.comparableUnit }
-          : {}),
-      };
-    }
+    markOutliers(group);
   }
+  markCrossGroupOutliers(groups);
+  for (const group of groups) publishGroupRange(group);
   groups.sort((a, b) => {
     const aOff = a.offers.every((offer) => offer.product.unrelated) ? 1 : 0;
     const bOff = b.offers.every((offer) => offer.product.unrelated) ? 1 : 0;

@@ -281,16 +281,24 @@ function innerAfter(source: string, end: number): boolean {
 }
 
 /**
- * "<tamaño> N U" sin x: cada unidad pesa eso y N las multiplica (80 g 3 u = 240 g).
- * "<tamaño> x N unidades" no entra: el x marca que el peso ya es el paquete.
+ * "80 g 3 u" trae un conteo al lado del tamaño. El nombre solo no multiplica:
+ * 210 g 4 u es el paquete de 210 g. El conteo sirve para corroborar un total de la ficha.
  */
-function unitsBesideSize(source: string): number | undefined {
+export function pieceCountBesideSize(text: string): number | undefined {
+  const source = text.toLowerCase().replace(/\s+/g, " ");
   const match = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(?:${UNIT_ALT})\s+(\d+)\s*${PIECE_WORD}\b`, "i"),
   );
   if (!match) return undefined;
   const count = Number(match[2]);
   return count >= 2 && count <= 48 ? count : undefined;
+}
+
+const MASS_UNIT = String.raw`(?:kg|kgs|kilo|kilos|g|gr|grs|grm|grms|gramos|gramo)`;
+
+/** "x4 220 grs": lo que sigue es un peso, y ese peso es el paquete. "x6 473 ml" es volumen y sí multiplica. */
+function followedByMassSize(source: string, end: number): boolean {
+  return new RegExp(String.raw`^\s*\d+(?:[.,]\d+)?\s*${MASS_UNIT}\b`, "i").test(source.slice(end));
 }
 
 function followedByUnit(source: string, end: number): boolean {
@@ -323,6 +331,7 @@ function packMultiplier(source: string): number | undefined {
     if (xAt < 0 || multiplierStuckToWord(source, xAt)) continue;
     const end = hit.index + hit[0].length;
     if (followedByUnit(source, end)) continue;
+    if (followedByMassSize(source, end)) continue;
     if (pieceAfter(source, end) || innerAfter(source, end)) continue;
     const value = Number(hit[1]);
     if (value >= 2 && value <= 48) count = value;
@@ -375,9 +384,10 @@ export function isPlaceholderMeasure(amount: number, unit: BaseUnit, name: strin
  *   El punto después de la unidad no corta la regla ("357g. pack x 3" sigue siendo 357 g).
  * - "<volumen> x N" y "<volumen> x Nu" multiplican (710 ml x 4u = 2,84 l).
  * - "<peso> x N unidades", con la palabra dicha, es el peso del paquete (210 g x 6 un = 210 g).
- * - "<tamaño> N U" sin x multiplica (80 g 3 u = 240 g). El x es lo que distingue al paquete ya armado.
+ * - "<tamaño> N U" sin x es el paquete (210 g 4 u = 210 g). No se multiplica si la ficha no confirma el total.
+ * - "x N <peso>" es el peso del paquete (x4 220 grs = 220 g). "x N <volumen>" sí multiplica (x6 473 ml).
  * - "x N saquitos/sobres/filtros" no multiplica: son unidades de adentro y el peso de al lado es el total (x25 saquitos, caja 50 g).
- * - "N x <tamaño>" y "<tamaño>xN" sin la palabra pack multiplican (6 x 473 ml, 354 g x 3, 473mlx6).
+ * - "N x <tamaño>" multiplica (6 x 210 g, 6 x 473 ml). "<volumen>xN" también (473mlx6, 710 ml x 4u).
  * - "x N <unidad>" es el tamaño, no un segundo factor ("x 5 lts" = 5 l, no 25 l).
  * - Una xN pegada a una palabra que no es unidad ("Px4", "Fx2") no es un pack: manda el tamaño declarado ("1kg").
  */
@@ -426,7 +436,7 @@ export function parsePackSize(text: string): PackSize | null {
     const quantity = parseNumber(last[1]);
     const base = toBase(quantity, last[2]);
     if (base) {
-      const times = packMultiplier(source) ?? unitsBesideSize(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
+      const times = packMultiplier(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
       if (times) return { amount: base.amount * times, unit: base.unit };
       return base;
     }

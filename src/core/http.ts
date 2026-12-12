@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export class StoreRequestError extends Error {
   constructor(
     message: string,
@@ -141,9 +143,26 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const scoped = new AsyncLocalStorage<PoliteClient>();
 let shared: PoliteClient | undefined;
 
 export function httpClient(): PoliteClient {
+  const current = scoped.getStore();
+  if (current) return current;
   if (!shared) shared = new PoliteClient();
   return shared;
+}
+
+/** Reemplaza el cliente compartido. Los tests lo usan para no salir a la red. */
+export function useHttpClient(client: PoliteClient | undefined): void {
+  shared = client;
+}
+
+export function resetHttpClient(): void {
+  shared = undefined;
+}
+
+/** Un cliente por tarea async, para grabar varias cadenas a la vez. */
+export function withHttpClient<T>(client: PoliteClient, run: () => Promise<T>): Promise<T> {
+  return scoped.run(client, run);
 }

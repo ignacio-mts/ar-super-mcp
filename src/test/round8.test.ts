@@ -98,8 +98,8 @@ describe("ronda 8", () => {
   it("peso x N unidades es el paquete; N x peso sí se multiplica", () => {
     assert.deepEqual(parsePackSize("Pan de Pancho Lactal 210 Grs x 6 Un"), { amount: 0.21, unit: "kg" });
     assert.deepEqual(parsePackSize("Pan de Hamburguesa Lactal 210 Grs x 4 Un"), { amount: 0.21, unit: "kg" });
-    // Sin x, "210 G 4 U" es 4 unidades de 210 g. Con x, el peso ya es el paquete.
-    assert.deepEqual(parsePackSize("Pan Lactal Para Panchos 210 G 4 U"), { amount: 0.84, unit: "kg" });
+    // "210 G 4 U" es el peso del paquete. Solo "6 x 210 g" (el número va antes) se multiplica.
+    assert.deepEqual(parsePackSize("Pan Lactal Para Panchos 210 G 4 U"), { amount: 0.21, unit: "kg" });
     assert.deepEqual(parsePackSize("6 x 210 g"), { amount: 1.26, unit: "kg" });
     assert.deepEqual(parsePackSize("pack 6 x 210 g"), { amount: 1.26, unit: "kg" });
 

@@ -129,16 +129,25 @@ describe("ronda 12", () => {
     assert.equal(sinFicha?.unit?.pricePerUnit, 420);
   });
 
-  it("80 G 3 U sin x multiplica; x3 80 gr también", () => {
-    expectPack("Lomitos De Atún Check Al Natural 80 G 3 U", 0.24, "kg");
-    expectPack("Lomitos x3 80 gr", 0.24, "kg");
+  it("80 G 3 U y x3 80 gr son el peso del paquete si la ficha no lo confirma", () => {
+    expectPack("Lomitos De Atún Check Al Natural 80 G 3 U", 0.08, "kg");
+    expectPack("Lomitos x3 80 gr", 0.08, "kg");
     expectPack("Pan de Pancho Lactal 210 Grs x 6 Un", 0.21, "kg");
 
     const atun = vtex("Lomitos De Atún Check Al Natural 80 G 3 U", 5999);
-    assert.equal(atun?.unit?.amount, 0.24);
+    assert.equal(atun?.unit?.amount, 0.08);
     assert.equal(atun?.unit?.unit, "kg");
-    assert.equal(atun?.unit?.pricePerUnit, round2(5999 / 0.24));
-    assert.notEqual(atun?.unit?.amount, 0.08);
+    assert.equal(atun?.unit?.pricePerUnit, round2(5999 / 0.08));
+
+    const corroborated = vtex("Lomitos De Atún Check Al Natural 80 G 3 U", 5999, {}, {
+      properties: [
+        { name: "Gramaje factor de conversión", values: ["0,24"] },
+        { name: "Gramaje de unidad de medida", values: ["KG"] },
+      ],
+    });
+    assert.equal(corroborated?.unit?.amount, 0.24);
+    assert.equal(corroborated?.unit?.pricePerUnit, round2(5999 / 0.24));
+    assert.equal(corroborated?.unit?.specSource, "vtex:gramaje");
   });
 
   it("el nombre edulcorante gana al estante azúcar y edulcorantes, y el rango queda null", () => {

@@ -5,3 +5,4 @@ dist/
 .cache/
 coverage/
 .ar-super-mcp/
+reports/

@@ -15,6 +15,8 @@
     "build": "tsc -p tsconfig.json && mkdir -p dist/data && cp src/data/coto-branches.json dist/data/",
     "test": "npm run build && node --test dist/test/*.test.js",
     "smoke": "npm run build && node dist/scripts/smoke.js",
+    "fixtures:record": "npm run build && node dist/scripts/record-fixtures.js",
+    "smoke:live": "npm run build && node dist/scripts/smoke-live.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

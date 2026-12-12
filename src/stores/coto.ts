@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyQueryRelevance, markUnitPriceOutliers, normalizeQuery, searchWithFallback } from "../core/fallback.js";
+import { applyQueryRelevance, markUnitPriceOutliers, normalizeQuery, priceUnlessUnrelated, searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
 import {
   isPlaceholderMeasure,
@@ -235,9 +235,7 @@ export class CotoStore implements StoreAdapter {
       storeName: this.name,
       query,
       products,
-      priceRange: priceSpan(
-        products.map((product) => (product.available && !product.unrelated && !product.outlier ? product.price : null)),
-      ),
+      priceRange: priceSpan(products.map((product) => (product.outlier ? null : priceUnlessUnrelated(product)))),
       pricingStoreId: storeId,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),
