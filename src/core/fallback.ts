@@ -378,8 +378,10 @@ const APPLIANCE =
 
 const NON_FOOD_CATEGORY = /electro|tecnolog|bazar|ferreter|textil|indumentaria|libreria|juguete|electronica/;
 const FOOD_CATEGORY = /almacen|lacteo|queso|bebida|fresco|verdul|carnic|panader|fiambre|congelad|desayuno|limpieza|perfumer|arroz|fideo/;
+const FOOD_TOP = /almacen|fresco|fruta|verdul|carnic|panader|fiambre|lacteo|bebida|desayuno|congelad|comestible|infusion/;
 const GENERIC_SEGMENT = new Set(["almacen", "frescos", "alimentos", "comestibles", "supermercado"]);
-const OFF_SEGMENT = /mascota|golosina|confite|chocolate|electro|bazar|juguete|librer|textil|indumentaria|ferreter|snack/;
+const OFF_SEGMENT = /mascota|golosina|confite|chocolate|electro|bazar|juguete|librer|textil|indumentaria|ferreter|snack|perfum|cuidado|limpieza|hogar/;
+const FLAVOR_WORD = /^(sabor|aroma|saboriz.*)$/;
 
 function categoryPaths(product: Product): string[][] {
   const paths: string[][] = [];
@@ -501,6 +503,83 @@ function segmentLead(segment: string): string | undefined {
   return tokens[0];
 }
 
+/** "Azúcar y edulcorantes" nombra dos productos. "Pollo trozado" no: no tiene "y". */
+function mixedShelf(segment: string, query: string): boolean {
+  if (!/(^| )y( |$)/.test(segment)) return false;
+  return significantTokens(query).some((token) => wordHasToken(segment, token) || wordHasToken(token, segment));
+}
+
+/** El nombre propio (edulcorante, stevia) gana al estante mixto que también dice la búsqueda. */
+function headLosesToMixedShelf(product: Product, query: string): boolean {
+  if (headMatchesQuery(product, query)) return false;
+  return categoryPaths(product).some((path) => path.some((segment) => mixedShelf(segment, query)));
+}
+
+function topSegment(product: Product): string | undefined {
+  return categoryPaths(product)[0]?.[0];
+}
+
+/** "Sabor manzana" o "aroma manzana": el término es el gusto, no el producto. "De" no cuenta: "lomitos de atún" sigue siendo atún. */
+function modifierOnly(product: Product, query: string): boolean {
+  if (headMatchesQuery(product, query)) return false;
+  const tokens = significantTokens(query);
+  if (!tokens.length) return false;
+  const words = normalizeQuery(`${product.name} ${product.brand || ""}`)
+    .split(" ")
+    .filter((word) => word.length > 0);
+  return tokens.every((token) => {
+    const hits = words.flatMap((word, index) => (wordMatches(word, token) ? [index] : []));
+    if (!hits.length) return false;
+    return hits.every((index) => index > 0 && FLAVOR_WORD.test(words[index - 1] || ""));
+  });
+}
+
+function offShelf(product: Product): boolean {
+  return categoryPaths(product).some((path) => path.some((segment) => OFF_SEGMENT.test(segment)));
+}
+
+/**
+ * El departamento lo votan los productos cuyo nombre empieza por la búsqueda.
+ * Mascotas, perfumería o un "sabor X" no definen de qué es la búsqueda.
+ * Si nadie empieza así, votan los que nombran el término y no están en otro rubro.
+ */
+/** "té" tiene dos letras y igual es la búsqueda. Una stopword de dos letras no. */
+function queryTokens(query: string): string[] {
+  const tokens = significantTokens(query);
+  if (tokens.length) return tokens;
+  return normalizeQuery(query)
+    .split(" ")
+    .filter((token) => token.length >= 2 && !QUERY_STOP.has(token) && !/^\d+$/.test(token));
+}
+
+function dominantTop(products: Product[], query: string): string | undefined {
+  const tokens = queryTokens(query);
+  const headHits = products.filter((product) => headMatchesQuery(product, query) && !offShelf(product));
+  const tokenHits = products.filter((product) => {
+    if (offShelf(product) || modifierOnly(product, query)) return false;
+    if (!tokens.length || tokenScore(product, tokens) === 0) return false;
+    return true;
+  });
+  const anchors = headHits.length ? headHits : tokenHits;
+  const counts = new Map<string, number>();
+  for (const product of anchors) {
+    const top = topSegment(product);
+    if (!top) continue;
+    counts.set(top, (counts.get(top) ?? 0) + 1);
+  }
+  let best: { top: string; count: number } | undefined;
+  for (const [top, count] of counts) {
+    if (!best || count > best.count) best = { top, count };
+  }
+  if (!best || !(best.count * 2 > anchors.length)) return undefined;
+  return best.top;
+}
+
+function foodResultSet(products: Product[], query: string): boolean {
+  const top = dominantTop(products, query);
+  return top != null && FOOD_TOP.test(top);
+}
+
 /**
  * La rama está encabezada por lo que se buscó (Pollo, Pollo trozado).
  * En un estante mixto ("azúcar y edulcorantes") el otro producto del nombre no entra.
@@ -522,17 +601,27 @@ function categoryLedByQuery(product: Product, query: string): boolean {
 
 /** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
 export function applyQueryRelevance(query: string, products: Product[]): Product[] {
-  if (!isGroceryQuery(query)) return products;
+  if (!isGroceryQuery(query) && !foodResultSet(products, query)) return products;
   const tokens = significantTokens(query);
   const dominant = dominantSegment(products, tokens);
   const family = dominantSegment(products, tokens, true);
+  const department = dominantTop(products, query);
   const marked = products.map((product) => {
     const categoryMiss =
       dominant != null && categoryPaths(product).length > 0 && !sharesSegment(product, dominant);
-    const inFamily = (family != null && sharesSegment(product, family)) || categoryLedByQuery(product, query);
+    const mixed = headLosesToMixedShelf(product, query);
+    const inFamily =
+      !mixed && ((family != null && sharesSegment(product, family)) || categoryLedByQuery(product, query));
+    const otherDepartment =
+      department != null &&
+      !headMatchesQuery(product, query) &&
+      topSegment(product) != null &&
+      topSegment(product) !== department;
     const stray =
       offCategory(query, product) ||
       offDepartment(query, product, dominant) ||
+      modifierOnly(product, query) ||
+      otherDepartment ||
       (nameMissesQuery(product, query) && !inFamily) ||
       (categoryMiss && !headMatchesQuery(product, query) && !inFamily);
     if (!stray) return product;

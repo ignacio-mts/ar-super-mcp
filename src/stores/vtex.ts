@@ -8,6 +8,7 @@ import {
   normalizeShelfPrices,
   pesosFromMaybeCents,
   nameSaysPerKilo,
+  nameSaysPackage,
   parsePackSize,
   priceSpan,
   publishPrice,
@@ -168,7 +169,7 @@ export function mapVtexProduct(
       specs.liters = fact;
       delete specs.kilograms;
     }
-  } else if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox")) {
+  } else if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox" || unit.specSource === "vtex:unitMultiplier")) {
     specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
   } else if (!unit && picked?.unit === "kg") {
     delete specs.kilograms;
@@ -405,8 +406,10 @@ function shelfPerKilogram(
   if (sellingKg) return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   if (nameSaysApproximate(name) && !isKg) return { unit: unitPricePerKilo(price, "nombre:aprox") };
   if (nameSaysPerKilo(name)) return { unit: unitPricePerKilo(price, "nombre:aprox") };
+  // "1000 cc" es un litro. Una leyenda "a 1 kg" con factor 1 no pisa ese volumen.
+  const namedVolume = parsePackSize(name)?.unit === "l";
   // "UnidaddeMedida: 1 Kg" en un producto que no se vende por kilo no es el paquete.
-  if (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg)) {
+  if (!namedVolume && (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg))) {
     return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   }
   if (isKg && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1) {
@@ -426,7 +429,17 @@ function shelfPerKilogram(
   // de la pieza, el mismo dato que el gramaje "a 1 kg" del pollo fresco.
   const wholeMultiplier = Math.abs(multiplier - Math.round(multiplier)) < 0.001;
   if (isKg && Number.isFinite(multiplier) && multiplier >= 1 && matchesName && !wholeMultiplier) {
-    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
+    // "Manzana en bolsa 1,5 kg" con unitMultiplier 1,5: el precio es de la bolsa.
+    // Sin bolsa ni "x kg", el mismo número es el peso estimado y el precio queda por kilo.
+    if (nameSaysPackage(name)) {
+      const packed = unitPriceFromFactor(multiplier, "kg", price);
+      if (packed) return { unit: { ...packed, confidence: "verified", specSource: "vtex:unitMultiplier" } };
+    }
+    return {
+      unit: unitPricePerKilo(price, "vtex:measurementUnit"),
+      alert:
+        "El multiplicador coincide con el peso del nombre y no dice si es un paquete o un pesable. El precio publicado queda por kilo.",
+    };
   }
   return {};
 }

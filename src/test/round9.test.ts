@@ -104,7 +104,7 @@ describe("ronda 9", () => {
       ["Cerveza Ft Limon 473 Ml Sixpack Brahma", 2.838, "l"],
       ["Pan de Pancho Lactal 210 Grs x 6 Un", 0.21, "kg"],
       ["Pan de Hamburguesa Lactal 210 Grs x 4 Un", 0.21, "kg"],
-      ["Pan Lactal Para Panchos 210 G 4 U", 0.21, "kg"],
+      ["Pan Lactal Para Panchos 210 G 4 U", 0.84, "kg"],
       ["6 x 210 g", 1.26, "kg"],
       ["pack 6 x 210 g", 1.26, "kg"],
       ["Agua Sin Gas Mineral Villavicencio 2000c", 2, "l"],

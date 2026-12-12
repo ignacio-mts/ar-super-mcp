@@ -206,6 +206,8 @@ function parseNumber(raw: string): number {
 
 const ROLL_WORD = String.raw`(?:rollos|rollo|unidades|unidad|uni|un|uds|ud|u)`;
 const PIECE_WORD = String.raw`(?:unidades|unidad|uni|un|uds|ud|u)`;
+// Saquitos, sobres y filtros van adentro del paquete: no son envases con tamaño propio.
+const INNER_WORD = String.raw`(?:saquitos|saquito|sobres|sobre|filtros|filtro)`;
 
 function rollCount(source: string): number | undefined {
   const labeled = [...source.matchAll(new RegExp(String.raw`(\d+)\s*${ROLL_WORD}\b`, "gi"))];
@@ -274,6 +276,23 @@ function pieceAfter(source: string, end: number): boolean {
   return new RegExp(String.raw`^\s*${PIECE_WORD}\b`, "i").test(source.slice(end));
 }
 
+function innerAfter(source: string, end: number): boolean {
+  return new RegExp(String.raw`^\s*${INNER_WORD}\b`, "i").test(source.slice(end));
+}
+
+/**
+ * "<tamaño> N U" sin x: cada unidad pesa eso y N las multiplica (80 g 3 u = 240 g).
+ * "<tamaño> x N unidades" no entra: el x marca que el peso ya es el paquete.
+ */
+function unitsBesideSize(source: string): number | undefined {
+  const match = source.match(
+    new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(?:${UNIT_ALT})\s+(\d+)\s*${PIECE_WORD}\b`, "i"),
+  );
+  if (!match) return undefined;
+  const count = Number(match[2]);
+  return count >= 2 && count <= 48 ? count : undefined;
+}
+
 function followedByUnit(source: string, end: number): boolean {
   return new RegExp(String.raw`^\s*(${UNIT_ALT})\b`, "i").test(source.slice(end));
 }
@@ -304,7 +323,7 @@ function packMultiplier(source: string): number | undefined {
     if (xAt < 0 || multiplierStuckToWord(source, xAt)) continue;
     const end = hit.index + hit[0].length;
     if (followedByUnit(source, end)) continue;
-    if (pieceAfter(source, end)) continue;
+    if (pieceAfter(source, end) || innerAfter(source, end)) continue;
     const value = Number(hit[1]);
     if (value >= 2 && value <= 48) count = value;
   }
@@ -333,6 +352,11 @@ export function nameSaysPerKilo(name: string): boolean {
   return /(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/i.test(name);
 }
 
+/** Bolsa, caja o bandeja: el peso del nombre es el paquete cerrado, no un pesable. */
+export function nameSaysPackage(name: string): boolean {
+  return /\b(bolsas?|paquetes?|cajas?|bandejas?|estuches?)\b/i.test(name);
+}
+
 /**
  * "1 kg" o "1 l" en la ficha, sin ese tamaño en el nombre, es la unidad de
  * referencia de la cadena y no el contenido del paquete.
@@ -351,6 +375,8 @@ export function isPlaceholderMeasure(amount: number, unit: BaseUnit, name: strin
  *   El punto después de la unidad no corta la regla ("357g. pack x 3" sigue siendo 357 g).
  * - "<volumen> x N" y "<volumen> x Nu" multiplican (710 ml x 4u = 2,84 l).
  * - "<peso> x N unidades", con la palabra dicha, es el peso del paquete (210 g x 6 un = 210 g).
+ * - "<tamaño> N U" sin x multiplica (80 g 3 u = 240 g). El x es lo que distingue al paquete ya armado.
+ * - "x N saquitos/sobres/filtros" no multiplica: son unidades de adentro y el peso de al lado es el total (x25 saquitos, caja 50 g).
  * - "N x <tamaño>" y "<tamaño>xN" sin la palabra pack multiplican (6 x 473 ml, 354 g x 3, 473mlx6).
  * - "x N <unidad>" es el tamaño, no un segundo factor ("x 5 lts" = 5 l, no 25 l).
  * - Una xN pegada a una palabra que no es unidad ("Px4", "Fx2") no es un pack: manda el tamaño declarado ("1kg").
@@ -385,9 +411,10 @@ export function parsePackSize(text: string): PackSize | null {
     const count = parseNumber(multiB[3]);
     const base = toBase(each, multiB[2]);
     if (base && count > 0) {
-      const piecesInside = pieceAfter(source, multiB.index + multiB[0].length);
+      const after = multiB.index + multiB[0].length;
+      const piecesInside = pieceAfter(source, after) || innerAfter(source, after);
       // El volumen seguido de "x Nu" es el tamaño de cada envase. El peso seguido de
-      // "unidades" ya es el paquete (las unidades están adentro).
+      // "unidades", o de saquitos/sobres/filtros, ya es el paquete.
       if (piecesInside && base.unit !== "l") return base;
       if (count >= 2 && count <= 48) return { amount: base.amount * count, unit: base.unit };
       return base;
@@ -399,7 +426,7 @@ export function parsePackSize(text: string): PackSize | null {
     const quantity = parseNumber(last[1]);
     const base = toBase(quantity, last[2]);
     if (base) {
-      const times = packMultiplier(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
+      const times = packMultiplier(source) ?? unitsBesideSize(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
       if (times) return { amount: base.amount * times, unit: base.unit };
       return base;
     }

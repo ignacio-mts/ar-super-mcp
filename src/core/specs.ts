@@ -153,7 +153,9 @@ function factsFrom(candidate: SpecCandidate): LooseFact[] {
   const medida = candidate.sheet["UnidaddeMedida"];
   const medidaPack = medida ? parsePackSize(medida) : null;
   const parsed = parsePackSize(candidate.name);
-  if (medidaPack && (medidaPack.unit === "kg" || medidaPack.unit === "l")) {
+  // "10 Ud." no declara peso. "10 Gr" en la ficha repite ese conteo y no es el paquete.
+  const countedPieces = parsed?.unit === "un";
+  if (medidaPack && (medidaPack.unit === "kg" || medidaPack.unit === "l") && !countedPieces) {
     const agrees =
       parsed != null &&
       parsed.unit === medidaPack.unit &&
