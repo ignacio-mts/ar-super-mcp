@@ -12,6 +12,7 @@ import {
   priceSpan,
   publishPrice,
   round2,
+  isPlaceholderMeasure,
   sanePackUnit,
   unitPriceFromFactor,
   unitPriceFromGramaje,
@@ -125,22 +126,37 @@ export function mapVtexProduct(
   const brand = raw.brand ? String(raw.brand) : undefined;
   const specSheet = specSheetFromVtex(raw);
   const specs = resolveSpecs({ store: storeId, name, brand, ean, sheet: specSheet });
-  const fromSpecs = unitFromSpecs(specs, prices.price);
-  const fromName = unitPriceFromPack(name, prices.price);
-  const fromGramaje = unitPriceFromGramaje(
-    {
-      factor: specString(raw, "Gramaje factor de conversión"),
-      consumo: specString(raw, "Gramaje de unidad de consumo"),
-      unit: specString(raw, "Gramaje de unidad de medida"),
-    },
-    prices.price,
-  );
-  const fromMeasure = unitPriceFromMeasurement(item, prices.price);
-  const weighed = shelfPerKilogram(item, raw, name, prices.price);
-  const picked =
-    weighed.unit || fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
-  const sane = sanePackUnit({ name, price: prices.price, unit: picked });
-  const unit = sane.unit;
+  const shelf = publishPrice(prices.price);
+  const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
+  const published = available ? shelf : null;
+  const weighed = published != null ? shelfPerKilogram(item, raw, name, published) : {};
+  const fromSpecs = published != null ? unitFromSpecs(specs, published) : undefined;
+  const fromName = published != null ? unitPriceFromPack(name, published) : undefined;
+  const fromGramaje =
+    published != null
+      ? unitPriceFromGramaje(
+          {
+            factor: specString(raw, "Gramaje factor de conversión"),
+            consumo: specString(raw, "Gramaje de unidad de consumo"),
+            unit: specString(raw, "Gramaje de unidad de medida"),
+          },
+          published,
+        )
+      : undefined;
+  const fromMeasure = published != null ? unitPriceFromMeasurement(item, published) : undefined;
+  const measuredContent = catalogContent(item, fromMeasure);
+  let picked =
+    weighed.unit ||
+    (measuredContent && fromName && measuredContent.unit !== fromName.unit ? measuredContent : undefined) ||
+    fromSpecs ||
+    fromName ||
+    fromMeasure ||
+    (published != null ? combineUnitPrices(fromName, fromGramaje, published) : undefined);
+  if (picked && isPlaceholderMeasure(picked.amount, picked.unit, name) && !weighed.unit && !measuredContent) {
+    picked = fromName;
+  }
+  const sane = sanePackUnit({ name, price: published ?? 0, unit: picked });
+  const unit = published != null ? sane.unit : undefined;
   if (unit?.unit === "kg" && (unit.specSource === "vtex:measurementUnit" || unit.specSource === "nombre:aprox")) {
     specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
   } else if (!unit && picked?.unit === "kg") {
@@ -156,14 +172,17 @@ export function mapVtexProduct(
   );
   const alerts: string[] = [];
   if (weighed.alert) alerts.push(weighed.alert);
-  if (sane.alert) alerts.push(sane.alert);
+  if (published != null && sane.alert) alerts.push(sane.alert);
   if (!available) alerts.push("Sin stock");
-  const shelf = publishPrice(prices.price);
-  const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
   if (!available && prices.price > 0 && prices.price < 100 && household) {
     alerts.push(`El catálogo sin stock trae $${prices.price}, un precio que no cierra para este producto. No se publica.`);
   }
-  const published = available ? shelf : null;
+  if (published != null && !unit && !parsePackSize(name) && !weighed.unit) {
+    const medida = specString(raw, "UnidaddeMedida");
+    if (medida && isPlaceholderMeasure(1, "kg", name) && /1\s*k/i.test(medida)) {
+      alerts.push("La ficha dice 1 kg pero el nombre no trae un tamaño. No se compara por kilo.");
+    }
+  }
   return {
     store: storeId,
     id: String(raw.productId || ""),
@@ -333,14 +352,15 @@ function shelfPerKilogram(
     .toLowerCase();
   const sellingKg = /\b(kg|kgs|kilo|kilos)\b/.test(selling);
   const named = namedKilograms(name);
-  const perKiloSheet = sheetPriceIsPerKilo(raw, price, named) || gramajePricesPerKilo(raw);
   const matchesName =
     named != null && Number.isFinite(multiplier) && multiplier > 0 && Math.abs(named - multiplier) / multiplier <= 0.08;
 
   if (sellingKg) return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   if (nameSaysApproximate(name) && !isKg) return { unit: unitPricePerKilo(price, "nombre:aprox") };
-  if (nameSaysPerKilo(name) || perKiloSheet) {
-    return { unit: unitPricePerKilo(price, isKg || perKiloSheet ? "vtex:measurementUnit" : "nombre:aprox") };
+  if (nameSaysPerKilo(name)) return { unit: unitPricePerKilo(price, "nombre:aprox") };
+  // "UnidaddeMedida: 1 Kg" en un producto que no se vende por kilo no es el paquete.
+  if (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg)) {
+    return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   }
   if (isKg && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1) {
     const unit = unitPricePerKilo(price, "vtex:measurementUnit");
@@ -352,7 +372,7 @@ function shelfPerKilogram(
     }
     return { unit };
   }
-  if (isKg && Number.isFinite(multiplier) && multiplier >= 1 && named == null) {
+  if (isKg && Number.isFinite(multiplier) && multiplier > 1 && named == null) {
     return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   }
   // 2,700 kg no es un paquete numerado (eso es el queso de 2 kg). Es el peso estimado
@@ -362,6 +382,24 @@ function shelfPerKilogram(
     return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   }
   return {};
+}
+
+/**
+ * g/ml (o un kg distinto de 1) en measurementUnit es el contenido.
+ * Sirve cuando el nombre dice "800 ml" y la ficha dice gramos.
+ * 1 kg o 1 l sin más datos no pisa al nombre: es la unidad de venta.
+ */
+function catalogContent(item: Record<string, unknown>, measured: UnitPrice | undefined): UnitPrice | undefined {
+  if (!measured) return undefined;
+  const unit = String(item.measurementUnit || "").trim().toLowerCase();
+  const multiplier = Number(item.unitMultiplier);
+  const mass = unit === "kg" || unit === "kgs" || unit === "g" || unit === "gr";
+  const volume = unit === "l" || unit === "lt" || unit === "ml";
+  if (!mass && !volume) return undefined;
+  if (!Number.isFinite(multiplier) || multiplier <= 0) return undefined;
+  if ((unit === "kg" || unit === "kgs" || unit === "l" || unit === "lt") && Math.abs(multiplier - 1) < 0.001) return undefined;
+  if ((unit === "kg" || unit === "kgs") && multiplier < 1) return undefined;
+  return measured;
 }
 
 function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) {
@@ -419,7 +457,7 @@ export class VtexStore implements StoreAdapter {
     const found = await searchWithFallback(query, limit, (text, count) =>
       this.searchPath(text, count, ctx.sort, segment, ctx.sellerId),
     );
-    const products = markUnitPriceOutliers(applyQueryRelevance(query, found.products));
+    const products = markUnitPriceOutliers(applyQueryRelevance(query, found.products), query);
     const via =
       found.matchedVia === "brand"
         ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`

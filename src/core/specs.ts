@@ -158,7 +158,8 @@ function factsFrom(candidate: SpecCandidate): LooseFact[] {
       parsed != null &&
       parsed.unit === medidaPack.unit &&
       Math.abs(parsed.amount - medidaPack.amount) / Math.max(medidaPack.amount, 0.001) <= 0.05;
-    const bareOne = medidaPack.amount === 1 && parsed != null && !agrees;
+    // "1 Kg" sin un tamaño en el nombre es la unidad de la ficha, no el paquete.
+    const bareOne = Math.abs(medidaPack.amount - 1) < 0.001 && !agrees;
     if (!bareOne) {
       facts.push({
         attribute: medidaPack.unit === "kg" ? "kilograms" : "liters",
@@ -356,7 +357,12 @@ export function candidateFromProduct(product: Product): SpecCandidate {
 const SHELF_UNIT = new Set(["vtex:measurementUnit", "nombre:aprox"]);
 
 export function applySpecs(product: Product, specs: ProductSpecs): Product {
-  const priced = unitFromSpecs(specs, product.price ?? 0);
+  if (!(product.price != null && product.price > 0)) {
+    const rest = { ...product, specs };
+    delete rest.unit;
+    return rest;
+  }
+  const priced = unitFromSpecs(specs, product.price);
   if (!priced) return { ...product, specs };
   const sane = sanePackUnit({ name: product.name, price: product.price ?? 0, unit: priced });
   if (!sane.unit) {
@@ -370,6 +376,12 @@ export function applySpecs(product: Product, specs: ProductSpecs): Product {
 }
 
 export function resolveProductWithPeers(product: Product, sameEan: Product[], brandLine: Product[]): Product {
+  if (!(product.price != null && product.price > 0)) {
+    const specs = resolveSpecs(candidateFromProduct(product), sameEan.map(candidateFromProduct), brandLine.map(candidateFromProduct));
+    const rest = { ...product, specs };
+    delete rest.unit;
+    return rest;
+  }
   if (product.unit?.specSource && SHELF_UNIT.has(product.unit.specSource)) return product;
   const specs = resolveSpecs(
     candidateFromProduct(product),

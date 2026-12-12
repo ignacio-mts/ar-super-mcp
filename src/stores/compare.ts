@@ -204,15 +204,16 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       }
     }
     markOutliers(group);
-    const eligible = group.offers.filter((offer) => usablePrice(offer) && !offer.outlier);
-    const ranked = (eligible.length ? eligible : group.offers.filter(usablePrice)).slice();
+    const unrelatedGroup = group.offers.length > 0 && group.offers.every((offer) => offer.product.unrelated);
+    const eligible = group.offers.filter((offer) => usablePrice(offer) && !offer.outlier && !offer.product.unrelated && !offer.product.outlier);
+    const ranked = (eligible.length ? eligible : group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated)).slice();
     ranked.sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     group.offers = group.offers
       .slice()
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     const best = ranked[0];
-    group.priceRange = priceSpan(group.offers.map(inPriceRange));
-    if (best && best.product.price != null) {
+    group.priceRange = unrelatedGroup ? null : priceSpan(group.offers.map(inPriceRange));
+    if (!unrelatedGroup && best && best.product.price != null) {
       group.cheapest = {
         store: best.store,
         price: best.product.price,

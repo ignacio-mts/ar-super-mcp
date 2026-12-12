@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { applyQueryRelevance, markUnitPriceOutliers, normalizeQuery, searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
 import {
+  isPlaceholderMeasure,
   nameSaysApproximate,
   priceSpan,
   publishPrice,
@@ -84,18 +85,22 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const specSheet = specSheetFromCoto(data);
   const brand = data.product_brand ? String(data.product_brand) : undefined;
   const specs = resolveSpecs({ store: "coto", name, brand, ean, sheet: specSheet });
-  const parsedUnit = nameSaysApproximate(name)
-    ? unitPricePerKilo(price, "nombre:aprox")
-    : unitFromSpecs(specs, price) ||
-      unitPriceFromPack(name, price) ||
-      unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, price);
+  const publishedPreview = available ? publishPrice(price) : null;
+  const fromFormat = unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, publishedPreview ?? 0);
+  const formatUnit = fromFormat && isPlaceholderMeasure(fromFormat.amount, fromFormat.unit, name) ? undefined : fromFormat;
+  const parsedUnit =
+    publishedPreview == null
+      ? undefined
+      : nameSaysApproximate(name)
+        ? unitPricePerKilo(publishedPreview, "nombre:aprox")
+        : unitFromSpecs(specs, publishedPreview) || unitPriceFromPack(name, publishedPreview) || formatUnit;
   const sane = sanePackUnit({
     name,
-    price,
+    price: publishedPreview ?? 0,
     format: data.product_format ? String(data.product_format) : undefined,
     unit: parsedUnit,
   });
-  const unit = sane.unit;
+  const unit = publishedPreview != null ? sane.unit : undefined;
   if (unit?.unit === "l" && unit.specSource === "coto:product_format") {
     specs.liters = { value: unit.amount, confidence: "verified", specSource: unit.specSource };
   }
@@ -111,8 +116,11 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   if (!priceReliable) {
     alerts.push("Precio indexado sin confirmar: no hay precio sin impuestos ni stock en la sucursal.");
   }
-  if (sane.alert) alerts.push(sane.alert);
-  const published = available ? publishPrice(price) : null;
+  if (publishedPreview != null && sane.alert) alerts.push(sane.alert);
+  if (publishedPreview != null && !unit && formatUnit == null && fromFormat && isPlaceholderMeasure(fromFormat.amount, fromFormat.unit, name)) {
+    alerts.push("La ficha dice 1 kg pero el nombre no trae un tamaño. No se compara por kilo.");
+  }
+  const published = publishedPreview;
   return {
     store: "coto",
     id,
@@ -215,7 +223,7 @@ export class CotoStore implements StoreAdapter {
     let products = found.products;
     if (ctx.sort === "price_asc") products = [...products].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
     if (ctx.sort === "price_desc") products = [...products].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
-    products = markUnitPriceOutliers(applyQueryRelevance(query, products));
+    products = markUnitPriceOutliers(applyQueryRelevance(query, products), query);
     const via =
       found.matchedVia === "brand"
         ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`

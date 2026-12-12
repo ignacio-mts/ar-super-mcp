@@ -457,15 +457,41 @@ function offCategory(query: string, product: Product): boolean {
   return nonFood && !food;
 }
 
+/** Primera palabra de contenido: "nuggets de pollo" no es el mismo tipo que "pollo fresco". */
+export function productHead(product: Product): string | undefined {
+  const brand = new Set(normalizeQuery(product.brand || "").split(" ").filter((token) => token.length >= 3));
+  const tokens = normalizeQuery(product.name)
+    .split(" ")
+    .filter((token) => token.length >= 3 && !QUERY_STOP.has(token) && !brand.has(token) && !/^\d+$/.test(token));
+  return tokens[0];
+}
+
+export function headMatchesQuery(product: Product, query: string): boolean {
+  const head = productHead(product);
+  if (!head) return false;
+  return significantTokens(query).some((token) => wordHasToken(head, token) || wordHasToken(token, head));
+}
+
+/** El nombre no dice lo que se buscó. La categoría "azúcar y edulcorantes" no alcanza. */
+function nameMissesQuery(product: Product, query: string): boolean {
+  const tokens = significantTokens(query);
+  if (!tokens.length) return false;
+  const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
+  return tokens.every((token) => !wordHasToken(name, token));
+}
+
 /** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
 export function applyQueryRelevance(query: string, products: Product[]): Product[] {
   if (!isGroceryQuery(query)) return products;
   const dominant = dominantSegment(products, significantTokens(query));
   const marked = products.map((product) => {
+    const categoryMiss =
+      dominant != null && categoryPaths(product).length > 0 && !sharesSegment(product, dominant);
     const stray =
       offCategory(query, product) ||
-      (dominant != null && categoryPaths(product).length > 0 && !sharesSegment(product, dominant)) ||
-      offDepartment(query, product, dominant);
+      offDepartment(query, product, dominant) ||
+      nameMissesQuery(product, query) ||
+      (categoryMiss && !headMatchesQuery(product, query));
     if (!stray) return product;
     const alerts = [...(product.alerts ?? [])];
     const note = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";
@@ -482,20 +508,56 @@ function median(values: number[]): number {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function leafCategory(product: Product): string {
+  let leaf = "";
+  let depth = -1;
+  for (const path of categoryPaths(product)) {
+    const specific = path.filter((segment) => !GENERIC_SEGMENT.has(segment));
+    const last = specific[specific.length - 1];
+    if (last && specific.length > depth) {
+      leaf = last;
+      depth = specific.length;
+    }
+  }
+  return leaf;
+}
+
+/** Misma unidad, mismo tipo (nombre + categoría) y un tamaño del mismo orden. */
+function unitGroupKey(product: Product): string {
+  const unit = product.unit!;
+  const band = unit.amount > 0 ? String(Math.round(Math.log(unit.amount) / Math.log(2))) : "0";
+  return [unit.unit, productHead(product) || "", leafCategory(product), band].join("|");
+}
+
 /**
- * Entre los resultados relacionados que comparten unidad, un precio por unidad
- * a más de 3 veces la mediana o a menos de un tercio queda marcado. El precio
- * de góndola no se toca: solo sale del priceRange.
+ * El producto que mejor nombra la búsqueda no sale del rango. Si hay varios
+ * del mismo tipo, se protege el grupo que está cerca de su propia mediana:
+ * un solo precio imposible sí puede marcarse.
  */
-export function markUnitPriceOutliers(products: Product[]): Product[] {
+function keepsPrimary(product: Product, group: Product[], query: string | undefined): boolean {
+  if (!query || !headMatchesQuery(product, query)) return false;
+  const peers = group.filter((peer) => headMatchesQuery(peer, query));
+  if (peers.length < 3) return true;
+  const mid = median(peers.map((peer) => peer.unit!.pricePerUnit));
+  return !farFromMedian(product.unit!.pricePerUnit, mid);
+}
+
+/**
+ * La mediana se calcula por tipo de producto (y hace falta un grupo de al menos 3).
+ * Una búsqueda mezcla pollo entero con nuggets, o azúcar de 1 kg con sobres caros:
+ * una sola mediana de toda la búsqueda marca justo lo que se pidió.
+ * El precio de góndola no se toca: el outlier solo sale del priceRange.
+ */
+export function markUnitPriceOutliers(products: Product[], query?: string): Product[] {
   const groups = new Map<string, Product[]>();
   for (const product of products) {
     if (!product.available || product.unrelated) continue;
     const unit = product.unit;
     if (!unit || !(unit.pricePerUnit > 0)) continue;
-    const list = groups.get(unit.unit) ?? [];
+    const key = unitGroupKey(product);
+    const list = groups.get(key) ?? [];
     list.push(product);
-    groups.set(unit.unit, list);
+    groups.set(key, list);
   }
   const notes = new Map<Product, string>();
   for (const group of groups.values()) {
@@ -503,10 +565,10 @@ export function markUnitPriceOutliers(products: Product[]): Product[] {
     const mid = median(group.map((product) => product.unit!.pricePerUnit));
     for (const product of group) {
       const value = product.unit!.pricePerUnit;
-      if (!farFromMedian(value, mid)) continue;
+      if (!farFromMedian(value, mid) || keepsPrimary(product, group, query)) continue;
       notes.set(
         product,
-        `Outlier: el precio por ${product.unit!.unit} (${round2(value)}) se aleja de la mediana de la búsqueda (${round2(mid)}), más de 3 veces o menos de un tercio.`,
+        `Outlier: el precio por ${product.unit!.unit} (${round2(value)}) se aleja de la mediana de su tipo (${round2(mid)}), más de 3 veces o menos de un tercio.`,
       );
     }
   }

@@ -157,7 +157,8 @@ export interface PackSize {
 
 function pack(size: PackSize, price: number): UnitPrice | null {
   const { amount, unit } = size;
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(price) || price < 0) return null;
+  // Precio 0 no es un precio: no se publica "$0/kg" cuando la góndola quedó null.
+  if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(price) || price <= 0) return null;
   // El precio se divide por la cantidad entera. Redondear antes (13,5 g → 0,014 kg) cambia el $/kg.
   const pricePerUnit = round2(price / amount);
   const normalized = roundAmount(amount);
@@ -273,20 +274,40 @@ function pieceAfter(source: string, end: number): boolean {
   return new RegExp(String.raw`^\s*${PIECE_WORD}\b`, "i").test(source.slice(end));
 }
 
+function followedByUnit(source: string, end: number): boolean {
+  return new RegExp(String.raw`^\s*(${UNIT_ALT})\b`, "i").test(source.slice(end));
+}
+
 /**
- * "x6", "x 6" o "pack x 6" al lado de un volumen. No cuenta "x 6 un":
- * esas son unidades adentro del paquete, no envases que se multiplican.
+ * "x6" o "x 6" al lado de otro tamaño. "x 5 lts" no cuenta: el 5 es el
+ * tamaño, no un multiplicador de esos litros. "x 6 un" tampoco: son
+ * unidades adentro del paquete, no envases que se multiplican.
  */
 function packMultiplier(source: string): number | undefined {
   const marker = new RegExp(String.raw`(?:pack\s+)?[x×]\s*(\d+)\b`, "gi");
   let count: number | undefined;
   for (const hit of source.matchAll(marker)) {
     if (hit.index == null) continue;
-    if (pieceAfter(source, hit.index + hit[0].length)) continue;
+    const end = hit.index + hit[0].length;
+    if (followedByUnit(source, end)) continue;
+    if (pieceAfter(source, end)) continue;
     const value = Number(hit[1]);
     if (value >= 2 && value <= 48) count = value;
   }
   return count;
+}
+
+/**
+ * "<tamaño> pack x N" ya es el total del paquete.
+ * "357 g pack x 3 u de 119 g" queda en 357 g: lo que sigue ("de 119 g") es cada unidad.
+ * Distinto de "pack 6 x 210 g", donde el número va antes del tamaño y sí se multiplica.
+ */
+function packTotal(source: string): PackSize | null {
+  const match = source.match(
+    new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s+(?:paquete|packs?)\s*[x×]\s*\d+\b`, "i"),
+  );
+  if (!match) return null;
+  return toBase(parseNumber(match[1]), match[2]);
 }
 
 /** "x kg" / "x Kg." es el precio por un kilo, no un paquete de N kilos. */
@@ -294,6 +315,26 @@ export function nameSaysPerKilo(name: string): boolean {
   return /(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/i.test(name);
 }
 
+/**
+ * "1 kg" o "1 l" en la ficha, sin ese tamaño en el nombre, es la unidad de
+ * referencia de la cadena y no el contenido del paquete.
+ */
+export function isPlaceholderMeasure(amount: number, unit: BaseUnit, name: string): boolean {
+  if (!(amount > 0) || Math.abs(amount - 1) > 0.001) return false;
+  if (unit !== "kg" && unit !== "l") return false;
+  if (unit === "kg" && (nameSaysPerKilo(name) || nameSaysApproximate(name))) return false;
+  const parsed = parsePackSize(name);
+  return !(parsed && parsed.unit === unit);
+}
+
+/**
+ * Regla de packs, en un solo lugar:
+ * - "<tamaño> pack x N" (o paquete) es el total (357 g pack x 3 = 357 g). Un "de 119 g" posterior es la unidad.
+ * - "<volumen> x N" y "<volumen> x Nu" multiplican (710 ml x 4u = 2,84 l).
+ * - "<peso> x N unidades", con la palabra dicha, es el peso del paquete (210 g x 6 un = 210 g).
+ * - "N x <tamaño>" y "<tamaño>xN" sin la palabra pack multiplican (6 x 473 ml, 354 g x 3, 473mlx6).
+ * - "x N <unidad>" es el tamaño, no un segundo factor ("x 5 lts" = 5 l, no 25 l).
+ */
 export function parsePackSize(text: string): PackSize | null {
   const source = text
     .toLowerCase()
@@ -311,9 +352,11 @@ export function parsePackSize(text: string): PackSize | null {
     const base = toBase(each, multiA[3]);
     if (base && count > 0) return { amount: base.amount * count, unit: base.unit };
   }
+  const total = packTotal(source);
+  if (total) return total;
   const grid = parsePaperGrid(source);
   if (grid) return grid;
-  // "473mlx6" es 6 latas. "210 grs x 6 un" es el peso del paquete, con 6 unidades adentro.
+  // "473mlx6" y "710 ml x 4u" son N envases. "210 grs x 6 un" es el peso del paquete.
   const multiB = source.match(
     new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[x×]\s*(\d+(?:[.,]\d+)?)`, "i"),
   );
@@ -322,7 +365,10 @@ export function parsePackSize(text: string): PackSize | null {
     const count = parseNumber(multiB[3]);
     const base = toBase(each, multiB[2]);
     if (base && count > 0) {
-      if (pieceAfter(source, multiB.index + multiB[0].length)) return base;
+      const piecesInside = pieceAfter(source, multiB.index + multiB[0].length);
+      // El volumen seguido de "x Nu" es el tamaño de cada envase. El peso seguido de
+      // "unidades" ya es el paquete (las unidades están adentro).
+      if (piecesInside && base.unit !== "l") return base;
       if (count >= 2 && count <= 48) return { amount: base.amount * count, unit: base.unit };
       return base;
     }
