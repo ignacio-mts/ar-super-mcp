@@ -65,6 +65,7 @@ const lines = [
   "",
   `Búsquedas: ${BASKET_QUERIES.length} en ${stores.length} cadenas.`,
   `El precio publicado se compara con el número leído del payload (priceSource).`,
+  `listPrice tiene que estar en pesos, en la misma escala que price, y en Jumbo, Disco y Vea coincidir con PriceWithoutDiscount.`,
   `Violaciones: ${violations.length}. Cadenas que no respondieron: ${errors.length}.`,
   "",
   "## Por código",

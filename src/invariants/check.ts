@@ -19,6 +19,55 @@ function bannedFields(value: object): string[] {
   return BANNED.filter((key) => key in value && (value as Record<string, unknown>)[key] != null);
 }
 
+/**
+ * listPrice y price tienen que estar en pesos, en la misma escala.
+ * Un listPrice de más de 10 veces el precio sigue en centavos.
+ * Un listPrice menor que el precio no es lo que muestra el sitio, salvo que una promo
+ * traiga ella misma un precio por encima de su propia lista.
+ */
+function listScaleViolation(product: Product): Violation | null {
+  const price = product.price;
+  const list = product.listPrice;
+  if (price == null || list == null || !(price > 0) || !(list > 0)) return null;
+  if (list > price * 10) {
+    return productViolation(product, "list-scale", `listPrice ${list} está a otra escala que price ${price}.`);
+  }
+  if (list + 0.009 < price && !promoPutsPriceAboveList(product)) {
+    return productViolation(
+      product,
+      "list-below-price",
+      `listPrice ${list} es menor que price ${price} y ninguna promo lo explica.`,
+    );
+  }
+  return null;
+}
+
+/** En Jumbo, Disco y Vea el listPrice publicado tiene que ser PriceWithoutDiscount cuando ese campo ya está en pesos. */
+function displayedListViolation(product: Product): Violation | null {
+  const displayed = product.priceSource?.priceWithoutDiscount;
+  const price = product.price;
+  if (displayed == null || price == null || !(price > 0)) return null;
+  if (displayed > price * 10 || displayed + 0.009 < price) return null;
+  if (product.listPrice !== round2(displayed)) {
+    return productViolation(
+      product,
+      "list-display",
+      `listPrice ${product.listPrice} no es el PriceWithoutDiscount ${displayed} que muestra el sitio.`,
+    );
+  }
+  return null;
+}
+
+function promoPutsPriceAboveList(product: Product): boolean {
+  return product.promos.some(
+    (promo) =>
+      promo.affectsPrice !== false &&
+      promo.promoPrice != null &&
+      promo.regularPrice != null &&
+      promo.promoPrice > promo.regularPrice + 0.009,
+  );
+}
+
 /** El precio publicado tiene que ser el número que leímos del payload. */
 export function checkProduct(product: Product): Violation[] {
   const out: Violation[] = [];
@@ -37,6 +86,10 @@ export function checkProduct(product: Product): Violation[] {
   if ((source?.listPrice ?? null) !== product.listPrice) {
     out.push(productViolation(product, "list-mismatch", `listPrice ${product.listPrice} no es el del payload ${source?.listPrice ?? "null"}.`));
   }
+  const scale = listScaleViolation(product);
+  if (scale) out.push(scale);
+  const displayed = displayedListViolation(product);
+  if (displayed) out.push(displayed);
   const named = product.sizeFromName;
   if (named) {
     if (named.source !== "name") {

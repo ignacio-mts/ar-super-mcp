@@ -40,7 +40,7 @@ describe("mapeo fiel", () => {
         link: "/leche-uat/p",
         priceRange: {
           sellingPrice: { lowPrice: 2590, highPrice: 2590 },
-          listPrice: { lowPrice: 2590, highPrice: 2590 },
+          listPrice: { lowPrice: 259000, highPrice: 259000 },
         },
         items: [
           {
@@ -53,7 +53,13 @@ describe("mapeo fiel", () => {
               {
                 sellerId: "1",
                 sellerName: "Jumbo Argentina IO",
-                commertialOffer: { Price: 1800, ListPrice: 180000, AvailableQuantity: 99999, IsAvailable: true },
+                commertialOffer: {
+                  Price: 1800,
+                  ListPrice: 180000,
+                  PriceWithoutDiscount: 2590,
+                  AvailableQuantity: 99999,
+                  IsAvailable: true,
+                },
               },
             ],
           },
@@ -64,8 +70,11 @@ describe("mapeo fiel", () => {
     assert.equal(product?.price, 2590);
     assert.equal(product?.listPrice, 2590);
     assert.equal(product?.priceSource?.source, "priceRange");
+    assert.equal(product?.priceSource?.listPrice, 2590);
     assert.equal(product?.priceSource?.offerPrice, 1800);
     assert.equal(product?.priceSource?.offerListPrice, 180000);
+    assert.equal(product?.priceSource?.priceWithoutDiscount, 2590);
+    assert.equal(product?.priceSource?.highListPrice, undefined);
     assert.equal(product?.ean, "7790742363107");
     assert.equal(product?.sizeFromName?.amount, 1);
     assert.equal(product?.sizeFromName?.unit, "l");
@@ -77,7 +86,50 @@ describe("mapeo fiel", () => {
     assert.equal(product?.sellerName, "Jumbo Argentina IO");
   });
 
-  it("sin priceRange copia Price y ListPrice sin pasar centavos a pesos", () => {
+  it("en Jumbo, Disco y Vea el listPrice es el de la góndola, no los centavos del payload", () => {
+    const cases = [
+      { store: "disco", price: 3030, cents: 303000 },
+      { store: "jumbo", price: 3400, cents: 340000 },
+      { store: "vea", price: 3390, cents: 339000 },
+    ];
+    for (const sample of cases) {
+      const product = mapVtexProduct(
+        {
+          productId: "1",
+          productName: "Leche 1 l",
+          priceRange: {
+            sellingPrice: { lowPrice: sample.price, highPrice: sample.price },
+            listPrice: { lowPrice: sample.cents, highPrice: sample.cents },
+          },
+          items: [
+            {
+              itemId: "2",
+              measurementUnit: "un",
+              unitMultiplier: 1,
+              sellers: [
+                {
+                  sellerId: "1",
+                  commertialOffer: {
+                    Price: sample.price,
+                    ListPrice: sample.cents,
+                    PriceWithoutDiscount: sample.price,
+                    AvailableQuantity: 4,
+                    IsAvailable: true,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        sample.store,
+      );
+      assert.equal(product?.price, sample.price, sample.store);
+      assert.equal(product?.listPrice, sample.price, sample.store);
+      assert.equal(product?.priceSource?.offerListPrice, sample.cents, sample.store);
+    }
+  });
+
+  it("en Jumbo divide ListPrice por 100 cuando falta PriceWithoutDiscount", () => {
     const product = mapVtexProduct(
       {
         productId: "1",
@@ -96,10 +148,110 @@ describe("mapeo fiel", () => {
       "jumbo",
     );
     assert.equal(product?.price, 3031);
-    assert.equal(product?.listPrice, 303100);
+    assert.equal(product?.listPrice, 3031);
+    assert.equal(product?.priceSource?.offerListPrice, 303100);
     assert.equal(product?.priceSource?.source, "commercialOffer");
     assert.equal(product?.stock, 4);
     assert.equal(product?.stockReliable, true);
+  });
+
+  it("en Carrefour el listPrice ya está en pesos y no se divide", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Leche 1 l",
+        priceRange: {
+          sellingPrice: { lowPrice: 2269, highPrice: 2269 },
+          listPrice: { lowPrice: 3030, highPrice: 3030 },
+        },
+        items: [
+          {
+            itemId: "2",
+            sellers: [
+              {
+                sellerId: "1",
+                commertialOffer: { Price: 2269, ListPrice: 3030, PriceWithoutDiscount: 3030, AvailableQuantity: 4, IsAvailable: true },
+              },
+            ],
+          },
+        ],
+      },
+      "carrefour",
+    );
+    assert.equal(product?.price, 2269);
+    assert.equal(product?.listPrice, 3030);
+    assert.equal(product?.priceSource?.priceWithoutDiscount, undefined);
+  });
+
+  it("usa PriceWithoutDiscount aunque el ListPrice en centavos sea neto", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Leche Uat Serenisima 3 - 1 Lt",
+        priceRange: {
+          sellingPrice: { lowPrice: 3030, highPrice: 3030 },
+          listPrice: { lowPrice: 250413, highPrice: 250413 },
+        },
+        items: [
+          {
+            itemId: "2",
+            sellers: [
+              {
+                sellerId: "1",
+                commertialOffer: {
+                  Price: 3030,
+                  ListPrice: 250413,
+                  PriceWithoutDiscount: 3030,
+                  AvailableQuantity: 4,
+                  IsAvailable: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "disco",
+    );
+    assert.equal(product?.price, 3030);
+    assert.equal(product?.listPrice, 3030);
+    assert.equal(product?.priceSource?.offerListPrice, 250413);
+  });
+
+  it("si PriceWithoutDiscount queda debajo del precio de góndola, no se publica esa lista", () => {
+    const product = mapVtexProduct(
+      {
+        productId: "1",
+        productName: "Suprema De Pollo Granel Fresca",
+        priceRange: {
+          sellingPrice: { lowPrice: 12449, highPrice: 12449 },
+          listPrice: { lowPrice: 1126606, highPrice: 1126606 },
+        },
+        items: [
+          {
+            itemId: "2",
+            measurementUnit: "kg",
+            unitMultiplier: 0.5,
+            sellers: [
+              {
+                sellerId: "1",
+                commertialOffer: {
+                  Price: 7999,
+                  ListPrice: 723891,
+                  PriceWithoutDiscount: 7999,
+                  AvailableQuantity: 99999,
+                  IsAvailable: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      "jumbo",
+    );
+    assert.equal(product?.price, 12449);
+    assert.equal(product?.listPrice, 12449);
+    assert.equal(product?.priceSource?.offerListPrice, 723891);
+    assert.equal(product?.priceSource?.priceWithoutDiscount, 7999);
   });
 
   it("guarda el gramaje y PrecioPorUnd del sitio y no los usa como tamaño", () => {

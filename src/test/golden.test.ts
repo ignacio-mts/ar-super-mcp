@@ -31,6 +31,36 @@ function vtexRows(fixture: FixtureFile): Record<string, unknown>[] {
   return [];
 }
 
+function positive(value: number): number | null {
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function offerOf(row: Record<string, unknown>): Record<string, unknown> | null {
+  const items = Array.isArray(row.items) ? row.items : [];
+  const item = asRecord(items[0]);
+  const sellers = Array.isArray(item?.sellers) ? item.sellers : [];
+  return asRecord(asRecord(sellers[0])?.commertialOffer);
+}
+
+/** Precio de lista que muestra el sitio, en pesos. */
+function payloadDisplayedList(row: Record<string, unknown>, store: string): number | null {
+  const range = asRecord(row.priceRange);
+  const rangeList = positive(Number(asRecord(range?.listPrice)?.lowPrice));
+  const offer = offerOf(row);
+  const offerList = positive(Number(offer?.ListPrice));
+  const withoutDiscount = positive(Number(offer?.PriceWithoutDiscount));
+  const shelf = payloadShelf(row);
+  if (store === "jumbo" || store === "disco" || store === "vea") {
+    const onScale = (value: number) => shelf == null || (value + 0.009 >= shelf && value <= shelf * 10);
+    if (withoutDiscount != null && onScale(withoutDiscount)) return round2(withoutDiscount);
+    const cents = rangeList ?? offerList;
+    if (cents != null && onScale(round2(cents / 100))) return round2(cents / 100);
+    return shelf;
+  }
+  const listed = rangeList ?? offerList;
+  return listed == null ? null : round2(listed);
+}
+
 function payloadShelf(row: Record<string, unknown>): number | null {
   const range = asRecord(row.priceRange);
   const selling = asRecord(range?.sellingPrice);
@@ -101,6 +131,12 @@ describe("cinta dorada", () => {
         used.add(indexOf);
         const expected = fixture.store === "coto" ? cotoShelf(rows[indexOf]) : payloadShelf(rows[indexOf]);
         assert.equal(product.price, expected, `${fixture.id} ${product.name}`);
+        if (fixture.store !== "coto") {
+          const expectedList = payloadDisplayedList(rows[indexOf], fixture.store);
+          if (expectedList != null) {
+            assert.equal(product.listPrice, expectedList, `${fixture.id} ${product.name} listPrice`);
+          }
+        }
       }
     }
   });

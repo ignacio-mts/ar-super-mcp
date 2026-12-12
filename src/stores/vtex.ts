@@ -95,32 +95,79 @@ function rangeSide(raw: Record<string, unknown>, key: "sellingPrice" | "listPric
   };
 }
 
+/** Jumbo, Disco y Vea. En esas tres, ListPrice y priceRange.listPrice están en centavos. */
+const LIST_PRICE_IN_CENTS = new Set(["jumbo", "disco", "vea"]);
+
 /**
- * El precio publicado es el número del payload.
- * Si intelligent-search manda priceRange, ese lowPrice es el de góndola.
- * Si no, es commertialOffer.Price. ListPrice se copia tal cual, aunque venga en centavos.
+ * Precio de góndola, en pesos en todas las cadenas: priceRange.sellingPrice.lowPrice
+ * si viene, y si no commertialOffer.Price. No se divide.
+ *
+ * Precio de lista:
+ * - Jumbo, Disco y Vea: priceRange.listPrice y commertialOffer.ListPrice están en centavos
+ *   (303000 en el payload es $3030 en el sitio) y no se publican. El de la góndola es
+ *   commertialOffer.PriceWithoutDiscount cuando ya está en pesos y no queda debajo del
+ *   precio. Si falta, ListPrice se divide por 100 (escala fija de ese campo). Si ese
+ *   resultado también queda debajo, el sitio no muestra una lista menor y se publica
+ *   el precio de góndola.
+ * - Las demás cadenas: priceRange.listPrice.lowPrice, o si no ListPrice, ya en pesos.
+ *
+ * unit/scale normalization of a single field so it matches what the site displays is allowed;
+ * cross-field or cross-chain inference is not.
  */
 export function readVtexShelf(
   raw: Record<string, unknown>,
   offer: Record<string, unknown>,
+  storeId: string,
 ): { price: number | null; listPrice: number | null; priceSource: PriceSource } {
   const sell = rangeSide(raw, "sellingPrice");
   const listSide = rangeSide(raw, "listPrice");
   const offerPrice = positive(offer.Price);
   const offerListPrice = positive(offer.ListPrice);
+  const withoutDiscount = positive(offer.PriceWithoutDiscount);
   const fromRange = sell.low != null;
   const selling = fromRange ? positive(sell.low) : offerPrice;
-  const list = listSide.low != null ? positive(listSide.low) : offerListPrice;
+  const cencosud = LIST_PRICE_IN_CENTS.has(storeId);
+  const list = cencosud
+    ? cencosudListPesos(selling, listSide.low, offerListPrice, withoutDiscount)
+    : listSide.low != null
+      ? positive(listSide.low)
+      : offerListPrice;
   const priceSource: PriceSource = {
     source: fromRange ? "priceRange" : "commercialOffer",
     ...(selling != null ? { sellingPrice: selling } : {}),
     ...(list != null ? { listPrice: list } : {}),
     ...(offerPrice != null ? { offerPrice } : {}),
     ...(offerListPrice != null ? { offerListPrice } : {}),
+    ...(cencosud && withoutDiscount != null ? { priceWithoutDiscount: withoutDiscount } : {}),
     ...(sell.high != null ? { highSellingPrice: round2(sell.high) } : {}),
-    ...(listSide.high != null ? { highListPrice: round2(listSide.high) } : {}),
+    ...(!cencosud && listSide.high != null ? { highListPrice: round2(listSide.high) } : {}),
   };
   return { price: publishPrice(selling ?? 0), listPrice: publishPrice(list ?? 0), priceSource };
+}
+
+/**
+ * Lista que muestra Jumbo, Disco o Vea, en pesos.
+ * PriceWithoutDiscount es el campo de la góndola, salvo que venga en centavos
+ * (más de 10 veces el precio) o por debajo del precio que estamos publicando.
+ * El respaldo es ListPrice / 100, la escala fija de ese campo. Si también queda
+ * debajo, la góndola no muestra una lista menor y el listPrice es el precio.
+ */
+function cencosudListPesos(
+  selling: number | undefined,
+  rangeList: number | undefined,
+  offerList: number | undefined,
+  withoutDiscount: number | undefined,
+): number | undefined {
+  if (withoutDiscount != null && samePesoScale(withoutDiscount, selling)) return withoutDiscount;
+  const cents = rangeList ?? offerList;
+  const fromCents = cents == null ? undefined : round2(cents / 100);
+  if (fromCents != null && samePesoScale(fromCents, selling)) return fromCents;
+  return selling ?? withoutDiscount ?? fromCents;
+}
+
+function samePesoScale(value: number, selling: number | undefined): boolean {
+  if (selling == null || !(selling > 0)) return true;
+  return value + 0.009 >= selling && value <= selling * 10;
 }
 
 function collectRaw(raw: Record<string, unknown>, item: Record<string, unknown>): SiteRaw {
@@ -189,7 +236,7 @@ export function mapVtexProduct(
     sellers[0];
   if (!seller) return null;
   const offer = offerOf(seller);
-  const prices = readVtexShelf(raw, offer);
+  const prices = readVtexShelf(raw, offer, storeId);
   const stockRaw = Number(offer.AvailableQuantity);
   const stockKnown = Number.isFinite(stockRaw) && stockRaw >= 0;
   const stockReliable = stockKnown && stockRaw < 9999;
@@ -268,7 +315,7 @@ export class VtexStore implements StoreAdapter {
       priceRange: priceSpan(products.map((product) => product.price)),
       postalCode,
       note: segment
-        ? "Precios con la sesión pública de VTEX para ese código postal. El precio es el número del payload (priceRange.lowPrice o commertialOffer.Price), sin convertir."
+        ? "Precios con la sesión pública de VTEX para ese código postal. El precio de góndola ya está en pesos. En Jumbo, Disco y Vea el listPrice publicado es PriceWithoutDiscount: el ListPrice del payload está en centavos y no se muestra."
         : "La sesión por código postal no respondió. Los precios son los del canal público, copiados del payload.",
     };
   }

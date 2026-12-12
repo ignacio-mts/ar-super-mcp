@@ -21,17 +21,23 @@ export interface Promo {
 
 export type BaseUnit = "kg" | "l" | "un" | "m";
 
-/** De dónde salió el número que publicamos en `price` y `listPrice`. Es el valor del payload, sin convertir. */
+/**
+ * De dónde salió el número que publicamos en `price` y `listPrice`.
+ * `price` es el del payload, en pesos. En Jumbo, Disco y Vea `listPrice` es
+ * PriceWithoutDiscount (pesos): ListPrice de esas cadenas está en centavos.
+ */
 export interface PriceSource {
   source: "priceRange" | "commercialOffer" | "constructor";
   /** Número publicado en `price`. En VTEX es priceRange.sellingPrice.lowPrice o commertialOffer.Price. */
   sellingPrice?: number;
-  /** Número publicado en `listPrice`. */
+  /** Número publicado en `listPrice`, en pesos, en la misma escala que `price`. */
   listPrice?: number;
   /** commertialOffer.Price, tal cual. */
   offerPrice?: number;
-  /** commertialOffer.ListPrice, tal cual. A veces viene en centavos: no lo reescribimos. */
+  /** commertialOffer.ListPrice, tal cual. En Jumbo, Disco y Vea queda en centavos y no es el listPrice publicado. */
   offerListPrice?: number;
+  /** commertialOffer.PriceWithoutDiscount, tal cual. En Jumbo, Disco y Vea es el listPrice de la góndola cuando ya está en pesos. */
+  priceWithoutDiscount?: number;
   highSellingPrice?: number;
   highListPrice?: number;
 }

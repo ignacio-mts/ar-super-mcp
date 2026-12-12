@@ -154,7 +154,7 @@ export function createStoreServer(store: StoreAdapter): McpServer {
     "search_products",
     {
       title: "Buscar productos",
-      description: `Busca en ${store.name} y devuelve lo que responde el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. raw trae gramaje, measurementUnit, unitMultiplier, PrecioPorUnd o product_format sin interpretar. sizeFromName (source name) es el primer tamaño del nombre, con count si hay un conteo, y no está verificado. derivedUnitPrice (source derived) es price / ese tamaño. unitPrice (source site) solo aparece si el sitio publica un precio por unidad. No filtra por relevancia ni marca outliers. Si el sitio falla, el error es estructurado y no una lista vacía.`,
+      description: `Busca en ${store.name} y devuelve lo que responde el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. En Jumbo, Disco y Vea listPrice es PriceWithoutDiscount en pesos: el ListPrice del payload está en centavos y no se publica. raw trae gramaje, measurementUnit, unitMultiplier, PrecioPorUnd o product_format sin interpretar. sizeFromName (source name) es el primer tamaño del nombre, con count si hay un conteo, y no está verificado. derivedUnitPrice (source derived) es price / ese tamaño. unitPrice (source site) solo aparece si el sitio publica un precio por unidad. No filtra por relevancia ni marca outliers. Si el sitio falla, el error es estructurado y no una lista vacía.`,
       inputSchema: searchShape,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

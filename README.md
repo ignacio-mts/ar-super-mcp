@@ -148,7 +148,7 @@ Ejemplo abreviado de `search_products` con `query: "leche"`:
 }
 ```
 
-`price` y `listPrice` son los números del payload. `priceSource` dice de qué campo salieron. `raw` es la ficha de tamaño del sitio, sin interpretar. `sizeFromName` sale del nombre y no está verificado. `derivedUnitPrice` es `price / sizeFromName.amount`. Si el sitio manda su propio precio por unidad, viene en `unitPrice` con `source: "site"`.
+`price` es el número del payload, en pesos. `listPrice` también está en pesos: en Jumbo, Disco y Vea es `PriceWithoutDiscount` (el `ListPrice` de esas cadenas viene en centavos y queda en `priceSource.offerListPrice`, sin publicarse). `priceSource` dice de qué campo salió cada número. `raw` es la ficha de tamaño del sitio, sin interpretar. `sizeFromName` sale del nombre y no está verificado. `derivedUnitPrice` es `price / sizeFromName.amount`. Si el sitio manda su propio precio por unidad, viene en `unitPrice` con `source: "site"`.
 
 Si el payload no trae un precio mayor a cero, `price` es `null`. `available` sigue lo que dijo el sitio y no se apaga solo porque falte el precio.
 
@@ -202,7 +202,7 @@ El token de confirmación dura 30 minutos, se usa una vez y se invalida si cambi
 | Campo | Origen |
 | --- | --- |
 | `name`, `brand`, `ean`, `url`, `imageUrl`, `price`, `listPrice`, `available`, `stock`, `sellerId`, `promos` | El sitio, en ese momento. |
-| `priceSource` | El campo del payload que se copió a `price` y `listPrice`. |
+| `priceSource` | El campo del payload que se publicó en `price` y `listPrice`. En Jumbo, Disco y Vea `offerListPrice` conserva el `ListPrice` en centavos y `priceWithoutDiscount` es el de la góndola. |
 | `raw` | Gramaje, `measurementUnit`, `unitMultiplier`, `PrecioPorUnd`, `product_format` y un `$/kg` o `$/l` si el sitio lo escribe. |
 | `unitPrice` (`source: "site"`) | Un precio por unidad que el sitio publicó. |
 | `sizeFromName` (`source: "name"`) | El primer peso, volumen o largo del nombre, más un conteo si está escrito aparte. No está verificado y no multiplica el pack. |
@@ -214,7 +214,7 @@ Comparar tamaños, descartar un outlier o decidir si un resultado no tiene que v
 
 - El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false` y el número igual se publica.
 - Esas tres cadenas a veces rechazan el endpoint de regiones. Igual se pide la sesión con el CP, y eso mueve el precio.
-- El `listPrice` de Jumbo, Disco y Vea a veces llega en centavos. Se publica ese número, sin pasarlo a pesos.
+- En Jumbo, Disco y Vea `priceRange.listPrice` y `commertialOffer.ListPrice` están en centavos. El `listPrice` publicado es `PriceWithoutDiscount`, en pesos, cuando no queda debajo del precio. Si ese campo no viene, el `ListPrice` se divide por 100. Si el resultado queda debajo, se publica el precio de góndola: el sitio no muestra una lista menor.
 - Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null`. El default es `200`. El directorio de sucursales trae nombre y dirección, no ese código.
 - Día responde en `diaonline.supermercadosdia.com.ar`.
 - ChangoMás online es Más Online (`masonline.com.ar`). `changomas.com.ar` no es el checkout.
