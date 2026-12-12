@@ -262,3 +262,44 @@ export async function searchWithFallback(
   if (!merged.length) return { products: [], matchedVia: "original" };
   return { products: merged, matchedVia: "brand", fallbackQuery: used.join(", ") };
 }
+
+const GROCERY_WORD =
+  /\b(arroz|fideo|leche|queso|yogur|yerba|cafe|azucar|harina|aceite|pan|galletita|gaseosa|agua|cerveza|vino|carne|pollo|huevo|manteca|dulce|detergente|jabon|panal|fiambre)\b/;
+
+const APPLIANCE =
+  /\b(arrocera|electric[ao]s?|vaporera|heladera|licuadora|pava|microondas|tostadora|cafetera|freezer|batidora|multiprocesadora|tablet|smartphone|celular|notebook|auricular|parlante|televisor|anafe|aire acondicionado)\b/;
+
+const NON_FOOD_CATEGORY = /electro|tecnolog|bazar|ferreter|textil|indumentaria|libreria|juguete|electronica/;
+const FOOD_CATEGORY = /almacen|lacteo|queso|bebida|fresco|verdul|carnic|panader|fiambre|congelad|desayuno|limpieza|perfumer|arroz|fideo/;
+
+export function isGroceryQuery(query: string): boolean {
+  const normalized = normalizeQuery(query);
+  if (!normalized) return false;
+  if (categoryFor(normalized)) return true;
+  return GROCERY_WORD.test(normalized);
+}
+
+function offCategory(query: string, product: Product): boolean {
+  const asked = normalizeQuery(query);
+  if (APPLIANCE.test(asked)) return false;
+  const blob = normalizeQuery(`${product.name} ${product.brand || ""}`);
+  if (APPLIANCE.test(blob)) return true;
+  const cats = (product.categories || []).map((category) => normalizeQuery(category));
+  if (!cats.length) return false;
+  const nonFood = cats.some((category) => NON_FOOD_CATEGORY.test(category));
+  const food = cats.some((category) => FOOD_CATEGORY.test(category) || GROCERY_WORD.test(category));
+  return nonFood && !food;
+}
+
+/** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
+export function applyQueryRelevance(query: string, products: Product[]): Product[] {
+  if (!isGroceryQuery(query)) return products;
+  const marked = products.map((product) => {
+    if (!offCategory(query, product)) return product;
+    const alerts = [...(product.alerts ?? [])];
+    const note = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";
+    if (!alerts.includes(note)) alerts.push(note);
+    return { ...product, unrelated: true, alerts };
+  });
+  return [...marked.filter((product) => !product.unrelated), ...marked.filter((product) => product.unrelated)];
+}

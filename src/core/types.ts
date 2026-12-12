@@ -103,6 +103,10 @@ export interface Product {
   specs?: ProductSpecs;
   /** Ficha plana de la cadena (properties, specificationGroups o campos de Constructor). */
   specSheet?: Record<string, string>;
+  /** Categorías de la tienda, cuando las publica. */
+  categories?: string[];
+  /** true cuando el producto no es de la categoría que se buscó. */
+  unrelated?: boolean;
   /** Cómo se encontró este producto cuando la búsqueda original no alcanzó. */
   matchedVia?: "original" | "variant" | "brand";
   fallbackQuery?: string;

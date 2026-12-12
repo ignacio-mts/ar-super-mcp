@@ -218,8 +218,6 @@ export function resolveSpecs(subject: SpecCandidate, sameEan: SpecCandidate[] = 
   const own = factsFrom(subject);
   const ean = sameEan.flatMap(factsFrom);
   const line = brandLine.flatMap(factsFrom);
-  const pool = [...own, ...ean, ...line];
-
   const ownRolls = first(own, "rolls");
   const peerRolls = first(ean, "rolls") || first(line, "rolls");
   const peerMeters = first(ean, "meters") || first(line, "meters");
@@ -282,8 +280,8 @@ export function resolveSpecs(subject: SpecCandidate, sameEan: SpecCandidate[] = 
     meters = { value: stated.value, confidence: "inferred", specSource: stated.specSource };
   }
 
-  const kilograms = publish(first(pool, "kilograms"));
-  const liters = publish(first(pool, "liters"));
+  const kilograms = publish(first(own, "kilograms") || first(ean, "kilograms") || first(line, "kilograms"));
+  const liters = publish(first(own, "liters") || first(ean, "liters") || first(line, "liters"));
   return {
     ...(publish(meters) ? { meters: publish(meters) } : {}),
     ...(publish(rolls) ? { rolls: publish(rolls) } : {}),

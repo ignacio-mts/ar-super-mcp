@@ -289,6 +289,7 @@ export function parsePackSize(text: string): PackSize | null {
     const base = toBase(quantity, last[2]);
     if (base) return base;
   }
+  if (/(?:^|[^a-z0-9])x\s*k(?:g|gs|gm|ilo|ilos)\b/.test(source)) return { amount: 1, unit: "kg" };
   return parsePaperGrid(source) ?? parseCount(source);
 }
 
@@ -308,6 +309,14 @@ export function unitPriceFromFactor(
   const base = toBase(factor, unitRaw.trim());
   if (!base) return undefined;
   return pack(base, price) ?? undefined;
+}
+
+function isUnstatedTenth(unit: UnitPrice): boolean {
+  return unit.unit === "kg" && Math.abs(unit.amount - 0.1) < 0.001;
+}
+
+function statesTenth(name: string): boolean {
+  return /0[.,]1\s*k(?:g|ilo)s?\b/.test(name) || /100\s*(?:g|gr|grs|gramos)\b/.test(name);
 }
 
 function plausible(unit: UnitPrice | null): UnitPrice | undefined {
@@ -400,6 +409,11 @@ export function sanePackUnit(input: {
     }
   }
   if (!unit) return {};
+  if (isUnstatedTenth(unit) && !statesTenth(name)) {
+    return {
+      alert: "No hay un peso confiable: 0,1 kg no sale del nombre ni de un kilo pesable. No se compara por kilo.",
+    };
+  }
   const tinyDrink = unit.unit === "l" && unit.amount < 0.05 && (drink || formatIsLiter);
   const absurdLiter = unit.unit === "l" && unit.pricePerUnit > 50000;
   const absurdMass = unit.unit === "kg" && unit.pricePerUnit > 200000;

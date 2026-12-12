@@ -1,5 +1,5 @@
 import { httpClient } from "../core/http.js";
-import { searchWithFallback } from "../core/fallback.js";
+import { applyQueryRelevance, searchWithFallback } from "../core/fallback.js";
 import {
   combineUnitPrices,
   fromCents,
@@ -9,6 +9,7 @@ import {
   priceSpan,
   publishPrice,
   round2,
+  sanePackUnit,
   unitPriceFromFactor,
   unitPriceFromGramaje,
   unitPriceFromPack,
@@ -129,14 +130,24 @@ export function mapVtexProduct(
     },
     prices.price,
   );
-  const unit =
-    fromSpecs || combineUnitPrices(fromName, fromGramaje, prices.price) || unitPriceFromMeasurement(item, prices.price);
+  const fromMeasure = unitPriceFromMeasurement(item, prices.price);
+  const picked =
+    fromSpecs || fromName || fromMeasure || combineUnitPrices(fromName, fromGramaje, prices.price);
+  const sane = sanePackUnit({ name, price: prices.price, unit: picked });
+  const unit = sane.unit;
+  if (unit?.unit === "kg" && unit.specSource === "vtex:measurementUnit") {
+    specs.kilograms = { value: unit.amount, confidence: unit.confidence || "inferred", specSource: unit.specSource };
+  }
+  const categories = Array.isArray(raw.categories)
+    ? raw.categories.filter((entry): entry is string => typeof entry === "string")
+    : undefined;
   const promos = withImplicitPromo(
     promosFromVtexProduct(offer, raw.clusterHighlights, prices.price),
     prices.price,
     prices.listPrice,
   );
   const alerts: string[] = [];
+  if (sane.alert) alerts.push(sane.alert);
   if (!available) alerts.push("Sin stock");
   const shelf = publishPrice(prices.price);
   const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
@@ -160,6 +171,7 @@ export function mapVtexProduct(
     priceRange: prices.priceRange,
     specs,
     specSheet,
+    ...(categories?.length ? { categories } : {}),
     available,
     ...(stockReliable ? { stock: stockRaw } : {}),
     stockReliable,
@@ -250,6 +262,12 @@ function unitPriceFromMeasurement(item: Record<string, unknown>, price: number) 
   const unit = String(item.measurementUnit || "").toLowerCase();
   const multiplier = Number(item.unitMultiplier ?? 1);
   if (!Number.isFinite(multiplier) || multiplier <= 0) return undefined;
+  // En un pesable, unitMultiplier 0,1 es el paso de venta (100 g). El precio de góndola ya es por kilo.
+  if (unit === "kg" && multiplier < 1) {
+    const perKilo = unitPriceFromFactor(1, "kg", price);
+    if (!perKilo) return undefined;
+    return { ...perKilo, confidence: "inferred" as const, specSource: "vtex:measurementUnit" };
+  }
   if (unit === "kg") return unitPriceFromFactor(multiplier, "kg", price);
   if (unit === "g" || unit === "gr") return unitPriceFromFactor(multiplier, "g", price);
   if (unit === "l" || unit === "lt") return unitPriceFromFactor(multiplier, "l", price);
@@ -286,6 +304,7 @@ export class VtexStore implements StoreAdapter {
     const found = await searchWithFallback(query, limit, (text, count) =>
       this.searchPath(text, count, ctx.sort, segment, ctx.sellerId),
     );
+    const products = applyQueryRelevance(query, found.products);
     const via =
       found.matchedVia === "brand"
         ? ` Sin resultados para "${query}". Se buscaron marcas de la categoría: ${found.fallbackQuery}.`
@@ -296,8 +315,8 @@ export class VtexStore implements StoreAdapter {
       store: this.id,
       storeName: this.name,
       query,
-      products: found.products,
-    priceRange: priceSpan(found.products.map((product) => (product.available ? product.price : null))),
+      products,
+      priceRange: priceSpan(products.map((product) => (product.available && !product.unrelated ? product.price : null))),
       postalCode,
       matchedVia: found.matchedVia,
       ...(found.fallbackQuery ? { fallbackQuery: found.fallbackQuery } : {}),

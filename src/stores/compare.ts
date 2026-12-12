@@ -207,7 +207,7 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
       .sort((a, b) => offerValue(a, group.comparableUnit) - offerValue(b, group.comparableUnit));
     const best = ranked[0];
     group.priceRange = priceSpan(
-      group.offers.map((offer) => (offer.product.available ? offer.product.price : null)),
+      group.offers.map((offer) => (offer.product.available && !offer.product.unrelated ? offer.product.price : null)),
     );
     if (best && best.product.price != null) {
       group.cheapest = {
@@ -220,6 +220,9 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
     }
   }
   groups.sort((a, b) => {
+    const aOff = a.offers.every((offer) => offer.product.unrelated) ? 1 : 0;
+    const bOff = b.offers.every((offer) => offer.product.unrelated) ? 1 : 0;
+    if (aOff !== bOff) return aOff - bOff;
     const aKey = a.cheapest?.unitPrice ?? a.cheapest?.price ?? Number.POSITIVE_INFINITY;
     const bKey = b.cheapest?.unitPrice ?? b.cheapest?.price ?? Number.POSITIVE_INFINITY;
     return aKey - bKey;
@@ -266,7 +269,9 @@ export async function compareSearch(
     );
   const sameProduct = groups.filter((group) => group.ean && new Set(group.offers.map((offer) => offer.store)).size >= 2);
   const priceRange = priceSpan(
-    groups.flatMap((group) => group.offers.map((offer) => (offer.product.available ? offer.product.price : null))),
+    groups.flatMap((group) =>
+      group.offers.map((offer) => (offer.product.available && !offer.product.unrelated ? offer.product.price : null)),
+    ),
   );
   return {
     query,
