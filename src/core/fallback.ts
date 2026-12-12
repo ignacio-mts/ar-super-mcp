@@ -464,7 +464,10 @@ function offDepartment(query: string, product: Product, dominant: string | undef
   if (dominant && sharesSegment(product, dominant)) return false;
   // Coto guarda las galletitas saladas bajo Snacks. El nombre es la búsqueda; un chip no.
   const snackOnly = paths.every((path) => path.every((segment) => !OFF_SEGMENT.test(segment) || /\bsnacks?\b/.test(segment)));
-  const cookie = /\bgalletitas?\b|\bcrackers?\b/.test(normalizeQuery(product.name));
+  const normalizedName = normalizeQuery(product.name);
+  const cookie =
+    /\bgalletitas?\b|\bcrackers?\b/.test(normalizedName) ||
+    (/\btostadas?\b/.test(normalizedName) && /\barroz\b/.test(normalizedName));
   if (snackOnly && cookie && headMatchesQuery(product, query)) return false;
   return true;
 }
@@ -499,10 +502,32 @@ export function productHead(product: Product): string | undefined {
   return tokens[0];
 }
 
+function singularNoun(word: string): string {
+  return word.endsWith("s") && word.length > 3 ? word.slice(0, -1) : word;
+}
+
+/** Galleta y galletita son el mismo encabezado. Tostada entra cuando las dos hablan de arroz. */
+function cakeSynonym(left: string, right: string): boolean {
+  const a = singularNoun(left);
+  const b = singularNoun(right);
+  return (a === "galleta" || a === "galletita") && (b === "galleta" || b === "galletita");
+}
+
+function riceCakeQuery(product: Product, query: string): boolean {
+  const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
+  const asked = normalizeQuery(query);
+  if (!/\barroz\b/.test(name) || !/\barroz\b/.test(asked)) return false;
+  const cakes = /\b(?:galletas?|galletitas?|tostadas?)\b/;
+  return cakes.test(name) && cakes.test(asked);
+}
+
 export function headMatchesQuery(product: Product, query: string): boolean {
   const head = productHead(product);
-  if (!head) return false;
-  return significantTokens(query).some((token) => wordHasToken(head, token) || wordHasToken(token, head));
+  const tokens = significantTokens(query);
+  if (head && tokens.some((token) => wordHasToken(head, token) || wordHasToken(token, head) || cakeSynonym(head, token))) {
+    return true;
+  }
+  return riceCakeQuery(product, query);
 }
 
 /** El nombre no dice lo que se buscó. "Sin azúcar" no cuenta como mención de azúcar. */
@@ -711,6 +736,10 @@ function leafCategory(product: Product): string {
 export function productSubtype(name: string): string {
   const text = normalizeQuery(name);
   if (/\byamani\b/.test(text)) return "yamani";
+  if (/\bimpalpable\b/.test(text)) return "impalpable";
+  if (/\bmascabo\b/.test(text)) return "mascabo";
+  if (/\borganic[ao]s?\b/.test(text)) return "organica";
+  if (/\blight\b/.test(text)) return "light";
   if (/\bintegral\b/.test(text)) return "integral";
   if (/\bdeshidrat/.test(text)) return "deshidratada";
   if (/\boliva\b/.test(text) && /\bgirasol\b/.test(text)) return "mezcla";
@@ -758,7 +787,7 @@ export function markUnitPriceOutliers(products: Product[], query?: string): Prod
   for (const product of products) {
     if (!product.available || product.unrelated) continue;
     const unit = product.unit;
-    if (!unit || !(unit.pricePerUnit > 0)) continue;
+    if (!unit || unit.unit === "un" || !(unit.pricePerUnit > 0)) continue;
     const key = unitGroupKey(product, query);
     const list = groups.get(key) ?? [];
     list.push(product);

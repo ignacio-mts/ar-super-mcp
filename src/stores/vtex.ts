@@ -10,6 +10,8 @@ import {
   nameSaysPerKilo,
   nameSaysPackage,
   countTimesMass,
+  detachedMassCount,
+  nameIsLiquid,
   parsePackSize,
   pieceCountBesideSize,
   priceSpan,
@@ -78,6 +80,34 @@ function corroborateCountTimesMass(
   const total = counted.count * counted.each;
   if (!(total > 0) || Math.abs(fromGramaje.amount - total) / total > 0.08) return undefined;
   return { ...fromGramaje, confidence: "verified", specSource: fromGramaje.specSource || "vtex:gramaje" };
+}
+
+/**
+ * "Pack X3 … 324 g": el gramaje o PrecioPorUnd igual a 3 × 324 g confirma el total.
+ * Sin eso, el peso del nombre queda como el paquete.
+ */
+function corroborateDetachedPack(
+  raw: Record<string, unknown>,
+  name: string,
+  price: number,
+  fromGramaje: UnitPrice | undefined,
+): UnitPrice | undefined {
+  const times = detachedMassCount(name);
+  const named = parsePackSize(name);
+  if (!times || !named || named.unit !== "kg" || !(price > 0)) return undefined;
+  const total = named.amount * times;
+  if (!(total > 0)) return undefined;
+  if (fromGramaje?.unit === "kg" && Math.abs(fromGramaje.amount - total) / total <= 0.08) {
+    return { ...fromGramaje, confidence: "verified", specSource: fromGramaje.specSource || "vtex:gramaje" };
+  }
+  const perRaw = specString(raw, "PrecioPorUnd");
+  if (!perRaw) return undefined;
+  const perUnit = sheetMoney(perRaw);
+  if (!perUnit) return undefined;
+  if (Math.abs(price / perUnit - total) / total > 0.08) return undefined;
+  const unit = unitPriceFromFactor(total, "kg", price);
+  if (!unit) return undefined;
+  return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
 }
 
 export interface VtexConfig {
@@ -197,7 +227,8 @@ export function mapVtexProduct(
   const fromReference = published != null ? unitFromReferencePrice(raw, name, published) : undefined;
   const corroborated =
     corroboratePieceCount(name, fromName ?? fromSpecs, fromGramaje) ||
-    corroborateCountTimesMass(name, fromName ?? fromSpecs, fromGramaje);
+    corroborateCountTimesMass(name, fromName ?? fromSpecs, fromGramaje) ||
+    (published != null ? corroborateDetachedPack(raw, name, published, fromGramaje) : undefined);
   const sheetBacked = published != null ? unitFromCorroboratedSheet(raw, name, published, fromGramaje) : undefined;
   const innerCase = published != null ? unitFromInnerCase(raw, name, published) : undefined;
   let picked =
@@ -407,6 +438,8 @@ function unitFromCorroboratedSheet(
       candidate.unit === named.unit &&
       Math.abs(candidate.amount - named.amount) / Math.max(named.amount, 0.001) <= 0.08;
     if (agrees) continue;
+    // "500 ml" de aceite no pasa a 0,5 kg porque el número coincida. El polvo sí puede.
+    if (named.unit === "l" && candidate.unit === "kg" && nameIsLiquid(name)) continue;
     if (!(candidate.amount > 0) || Math.abs(ratio - candidate.amount) / candidate.amount > 0.08) continue;
     const unit = unitPriceFromFactor(candidate.amount, candidate.unit, price);
     if (!unit) continue;
@@ -471,6 +504,7 @@ function unitFromReferencePrice(raw: Record<string, unknown>, name: string, pric
   if (!named || !(named.amount > 0)) return undefined;
   if (Math.abs(named.amount - ratio) / named.amount > 0.08) return undefined;
   if (named.unit === sheet.unit) return undefined;
+  if (named.unit === "l" && sheet.unit === "kg" && nameIsLiquid(name)) return undefined;
   const unit = unitPriceFromFactor(ratio, sheet.unit, price);
   if (!unit) return undefined;
   return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };

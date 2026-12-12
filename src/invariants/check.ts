@@ -1,5 +1,5 @@
 import { headMatchesQuery, priceUnlessUnrelated, productHead } from "../core/fallback.js";
-import { countTimesMass, parsePackSize, pieceCountBesideSize, priceSpan } from "../core/money.js";
+import { containerCount, countTimesMass, detachedMassCount, parsePackSize, pieceCountBesideSize, priceSpan } from "../core/money.js";
 import type { Product, SearchResult, SetPriceRange } from "../core/types.js";
 import type { CompareGroup } from "../stores/compare.js";
 
@@ -129,6 +129,38 @@ function checkProduct(product: Product, query: string, bounds: UnitBounds): Viol
         );
       }
     }
+    const namedVolume = parsePackSize(product.name);
+    if (
+      namedVolume?.unit === "l" &&
+      unit.unit === "kg" &&
+      /\b(aceites?|leche|cerveza|aguas?|gaseosas?|jugos?|vinagre|vinos?|sidra|mayonesa)\b/i.test(product.name)
+    ) {
+      out.push(
+        productViolation(
+          product,
+          "volume-published-as-kg",
+          `El nombre dice ${namedVolume.amount} l y se publicó ${unit.amount} kg.`,
+        ),
+      );
+    }
+    const times = detachedMassCount(product.name);
+    if (times && namedVolume?.unit === "kg" && unit.unit === "kg" && namedVolume.amount > 0) {
+      const total = namedVolume.amount * times;
+      const multiplied = /gramaje|precioporund|unitmultiplier|medicion|product_format|consenso/i.test(unit.specSource || "");
+      if (
+        !multiplied &&
+        Math.abs(unit.amount - total) / total <= 0.08 &&
+        Math.abs(unit.amount - namedVolume.amount) / namedVolume.amount > 0.08
+      ) {
+        out.push(
+          productViolation(
+            product,
+            "pack-multiplied-without-corroboration",
+            `${product.name} multiplicó x${times} por el peso y la ficha no confirma ese total.`,
+          ),
+        );
+      }
+    }
     if (
       foodQuery(query) &&
       product.price != null &&
@@ -241,6 +273,20 @@ function leafOf(product: Product): string {
   return leaf;
 }
 
+/** 2,838 l en un six-pack y 0,473 l en la lata son el mismo envase, no dos tamaños rotos. */
+function packCountsExplain(products: Product[]): boolean {
+  const rows = products.flatMap((product) => {
+    const amount = product.unit?.amount || 0;
+    if (!(amount > 0)) return [];
+    return [{ amount, count: containerCount(product.name) ?? 1 }];
+  });
+  if (rows.length < 2 || rows.every((row) => row.count === rows[0]?.count)) return false;
+  const per = rows.map((row) => row.amount / row.count);
+  const low = Math.min(...per);
+  const high = Math.max(...per);
+  return low > 0 && high / low <= 1.25;
+}
+
 function sameType(left: CompareGroup, right: CompareGroup): boolean {
   if (!left.comparableUnit || left.comparableUnit !== right.comparableUnit) return false;
   const a = left.offers.find((offer) => usable(offer.product));
@@ -319,11 +365,22 @@ export function checkCompare(
     if (amounts.length < 2) continue;
     const min = Math.min(...amounts);
     const max = Math.max(...amounts);
-    if (min > 0 && max / min > 2) {
+    if (min > 0 && max / min > 2 && !packCountsExplain(products)) {
       out.push({
         code: "ean-size-diverges",
         name: products[0]?.name,
         detail: `El EAN ${ean} mide ${min} en una cadena y ${max} en otra.`,
+      });
+    }
+  }
+  for (const group of groups) {
+    if (!group.ean) continue;
+    const flags = group.offers.map((offer) => offer.product.unrelated === true);
+    if (flags.some(Boolean) && flags.some((flag) => !flag)) {
+      out.push({
+        code: "ean-relatedness-diverges",
+        name: group.name,
+        detail: `El EAN ${group.ean} está relacionado en una cadena y no en otra.`,
       });
     }
   }

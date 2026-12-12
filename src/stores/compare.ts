@@ -1,5 +1,5 @@
-import { applyQueryRelevance, normalizeQuery, priceUnlessUnrelated, productHead, productSubtype } from "../core/fallback.js";
-import { farFromMedian, normalizePostal, priceSpan, round2, unitPriceFromFactor } from "../core/money.js";
+import { applyQueryRelevance, headMatchesQuery, normalizeQuery, priceUnlessUnrelated, productHead, productSubtype } from "../core/fallback.js";
+import { containerCount, farFromMedian, normalizePostal, parsePackSize, priceSpan, round2, unitPriceFromFactor } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
 
@@ -69,6 +69,30 @@ function cleanSizeGap(actual: number, consensus: number): boolean {
   return actual < 0.005 && consensus >= 0.005 && consensus / actual <= 200;
 }
 
+function mode(values: number[]): number {
+  const counts = new Map<number, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  let best = values[0] ?? 1;
+  let bestCount = 0;
+  for (const [value, count] of counts) {
+    if (count > bestCount) {
+      best = value;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/** 6 latas contra 1 lata del mismo EAN no es un tamaño mal leído: el pack es otro. */
+function countsExplain(name: string, amount: number, consensus: number, winnerNames: string[]): boolean {
+  const offerCount = containerCount(name) ?? 1;
+  const winnerCount = mode(winnerNames.map((item) => containerCount(item) ?? 1));
+  if (offerCount === winnerCount || !(consensus > 0)) return false;
+  const countRatio = offerCount / winnerCount;
+  const sizeRatio = amount / consensus;
+  return near(sizeRatio, countRatio) || near(sizeRatio, 1 / countRatio);
+}
+
 function clusterSizes(amounts: number[]): number[][] {
   const sorted = [...amounts].sort((a, b) => a - b);
   const groups: number[][] = [];
@@ -98,20 +122,33 @@ function applySizeConsensus(group: CompareGroup): void {
   const runner = clusters[1];
   if (!winner || winner.length < 2 || (runner && winner.length <= runner.length)) return;
   const consensus = median(winner);
-  for (const row of measured) {
-    if (near(row.amount, consensus)) continue;
-    if (!cleanSizeGap(row.amount, consensus)) continue;
-    const price = row.offer.product.price;
-    if (!(price != null && price > 0)) continue;
+  const winnerNames = measured.filter((row) => near(row.amount, consensus)).map((row) => row.offer.product.name);
+  const apply = (offer: CompareOffer, amount: number) => {
+    if (near(amount, consensus) || !cleanSizeGap(amount, consensus)) return;
+    if (countsExplain(offer.product.name, amount, consensus, winnerNames)) return;
+    const price = offer.product.price;
+    if (!(price != null && price > 0)) return;
     const next = unitPriceFromFactor(consensus, unit, price);
-    if (!next) continue;
-    const note = `Consenso de EAN: ${row.amount} ${unit} no cierra con ${round2(consensus)} ${unit} de las otras cadenas. Se compara con ese tamaño.`;
-    row.offer.product = {
-      ...row.offer.product,
+    if (!next) return;
+    const note = `Consenso de EAN: ${amount} ${unit} no cierra con ${round2(consensus)} ${unit} de las otras cadenas. Se compara con ese tamaño.`;
+    const alerts = (offer.product.alerts ?? []).filter((alert) => !/menos de 5 g/i.test(alert));
+    offer.product = {
+      ...offer.product,
       unit: { ...next, confidence: "inferred", specSource: "ean:consenso" },
+      ...(alerts.length ? { alerts } : {}),
     };
-    row.offer.alert = note;
-    group.alerts.push(`${row.offer.storeName}: ${note}`);
+    if (!alerts.length) delete offer.product.alerts;
+    offer.alert = note;
+    group.alerts.push(`${offer.storeName}: ${note}`);
+  };
+  for (const row of measured) apply(row.offer, row.amount);
+  // El descarte de menos de 5 g ya sacó la unidad. El consenso la repone si las otras cadenas cierran.
+  for (const offer of group.offers) {
+    const current = offer.product.unit;
+    if (current && (current.unit === "kg" || current.unit === "l") && current.amount > 0) continue;
+    const parsed = parsePackSize(offer.product.name);
+    if (!parsed || parsed.unit !== unit || !(parsed.amount > 0)) continue;
+    apply(offer, parsed.amount);
   }
 }
 
@@ -208,7 +245,7 @@ function markCrossGroupOutliers(groups: CompareGroup[]): void {
   for (const group of groups) {
     if (group.offers.every((offer) => offer.product.unrelated)) continue;
     const priced = group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated);
-    if (!priced.length || !group.comparableUnit) continue;
+    if (!priced.length || !group.comparableUnit || group.comparableUnit === "un") continue;
     const sample = priced[0].product;
     const key = [group.comparableUnit, productHead(sample) ?? "", productSubtype(sample.name), leafCategory(sample)].join("|");
     const list = buckets.get(key) ?? [];
@@ -225,6 +262,8 @@ function markCrossGroupOutliers(groups: CompareGroup[]): void {
     if (!(mid > 0)) continue;
     bucket.forEach((group, index) => {
       if (!farFromMedian(values[index], mid)) return;
+      const fellows = bucket.filter((_, other) => !farFromMedian(values[other], values[index]));
+      if (fellows.length >= 3) return;
       const own = group.offers.filter((item) => usablePrice(item) && !item.product.unrelated);
       if (own.length >= 3) {
         const ownValues = own.map((offer) => offerValue(offer, group.comparableUnit));
@@ -264,6 +303,8 @@ function publishGroupRange(group: CompareGroup): void {
 }
 
 function markOutliers(group: CompareGroup): void {
+  // $/un mezcla saquitos de distinto conteo y marca. No se marca outlier ahí.
+  if (group.comparableUnit === "un") return;
   const pool = group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated);
   if (pool.length < 3) return;
   const values = pool.map((offer) => offerValue(offer, group.comparableUnit));
@@ -280,7 +321,71 @@ function markOutliers(group: CompareGroup): void {
   }
 }
 
+const UNRELATED_NOTE = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";
+
+/** Mismo EAN: si una cadena lo reconoce, o la mayoría lo da por relacionado, las otras también. */
+function unifyEanRelatedness(results: SearchResult[]): void {
+  const byEan = new Map<string, { query: string; products: Product[] }>();
+  for (const result of results) {
+    for (const product of result.products) {
+      const ean = normalizeEan(product.ean);
+      if (!ean) continue;
+      const row = byEan.get(ean) ?? { query: result.query, products: [] };
+      row.products.push(product);
+      byEan.set(ean, row);
+    }
+  }
+  for (const { query, products } of byEan.values()) {
+    const related = products.filter((product) => !product.unrelated);
+    const stray = products.filter((product) => product.unrelated);
+    if (!related.length || !stray.length) continue;
+    const strong = related.some((product) => headMatchesQuery(product, query));
+    if (!(strong || related.length > stray.length)) continue;
+    for (const product of stray) {
+      delete product.unrelated;
+      if (product.alerts) product.alerts = product.alerts.filter((alert) => alert !== UNRELATED_NOTE);
+    }
+  }
+}
+
+function clearOutlier(offer: CompareOffer): void {
+  delete offer.outlier;
+  if (offer.alert && /^Outlier:/i.test(offer.alert)) delete offer.alert;
+  if (!offer.product.outlier) return;
+  delete offer.product.outlier;
+  if (offer.product.alerts) offer.product.alerts = offer.product.alerts.filter((alert) => !/^Outlier:/i.test(alert));
+}
+
+/** El mismo precio en tres cadenas o más no es outlier, aunque una búsqueda suelta lo haya marcado. */
+function protectAgreedPrices(groups: CompareGroup[]): void {
+  const rows: Array<{ offer: CompareOffer; value: number; key: string }> = [];
+  for (const group of groups) {
+    for (const offer of group.offers) {
+      if (!usablePrice(offer) || offer.product.unrelated) continue;
+      const unit = offer.product.unit;
+      if (!unit || unit.unit === "un" || !(unit.pricePerUnit > 0)) continue;
+      const value = offerValue(offer, unit.unit);
+      if (!Number.isFinite(value)) continue;
+      rows.push({
+        offer,
+        value,
+        key: [unit.unit, productHead(offer.product) ?? "", productSubtype(offer.product.name)].join("|"),
+      });
+    }
+  }
+  for (const row of rows) {
+    const peers = rows.filter((other) => other.key === row.key && !farFromMedian(other.value, row.value));
+    const chains = new Set(peers.map((other) => other.offer.store));
+    if (chains.size >= 3) clearOutlier(row.offer);
+  }
+  for (const group of groups) {
+    if (group.offers.some((offer) => offer.outlier)) continue;
+    group.alerts = group.alerts.filter((alert) => !/^Outlier:/i.test(alert));
+  }
+}
+
 export function groupOffers(results: SearchResult[]): CompareGroup[] {
+  unifyEanRelatedness(results);
   const byKey = new Map<string, CompareGroup>();
   const loose: CompareGroup[] = [];
   for (const result of results) {
@@ -365,6 +470,7 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
     markOutliers(group);
   }
   markCrossGroupOutliers(groups);
+  protectAgreedPrices(groups);
   for (const group of groups) publishGroupRange(group);
   groups.sort((a, b) => {
     const aOff = a.offers.every((offer) => offer.product.unrelated) ? 1 : 0;

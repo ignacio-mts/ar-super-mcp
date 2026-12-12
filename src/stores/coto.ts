@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import { applyQueryRelevance, markUnitPriceOutliers, normalizeQuery, priceUnlessUnrelated, searchWithFallback } from "../core/fallback.js";
 import { httpClient } from "../core/http.js";
 import {
+  detachedMassCount,
   isPlaceholderMeasure,
   nameSaysApproximate,
+  parsePackSize,
   priceSpan,
   publishPrice,
   round2,
@@ -88,12 +90,22 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
   const publishedPreview = available ? publishPrice(price) : null;
   const fromFormat = unitPriceFromFormat(data.product_format ? String(data.product_format) : undefined, formatQty, publishedPreview ?? 0);
   const formatUnit = fromFormat && isPlaceholderMeasure(fromFormat.amount, fromFormat.unit, name) ? undefined : fromFormat;
-  const parsedUnit =
+  let parsedUnit =
     publishedPreview == null
       ? undefined
       : nameSaysApproximate(name)
         ? unitPricePerKilo(publishedPreview, "nombre:aprox")
         : unitFromSpecs(specs, publishedPreview) || unitPriceFromPack(name, publishedPreview) || formatUnit;
+  const times = detachedMassCount(name);
+  const named = parsePackSize(name);
+  if (
+    times &&
+    named?.unit === "kg" &&
+    formatUnit?.unit === "kg" &&
+    Math.abs(formatUnit.amount - named.amount * times) / (named.amount * times) <= 0.08
+  ) {
+    parsedUnit = { ...formatUnit, confidence: "verified", specSource: "coto:product_format" };
+  }
   const sane = sanePackUnit({
     name,
     price: publishedPreview ?? 0,

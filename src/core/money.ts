@@ -337,6 +337,47 @@ function multiplierStuckToWord(source: string, xAt: number): boolean {
   return !new RegExp(String.raw`\d\s*(?:${UNIT_ALT})$`, "i").test(source.slice(0, xAt));
 }
 
+/** "x3" separado del peso ("Pack Familiar X3 … 324 g"). "6 x 210 g" no entra: el conteo está pegado al tamaño. */
+export function detachedMassCount(text: string): number | undefined {
+  const source = text.toLowerCase().replace(/\s+/g, " ");
+  const times = packMultiplier(source);
+  if (!times) return undefined;
+  if (!new RegExp(String.raw`\d+(?:[.,]\d+)?\s*${MASS_UNIT}\b`, "i").test(source)) return undefined;
+  return times;
+}
+
+/** Latas o botellas: "473 cc 6 unidades", "473mlx6", "6 x 473 ml". Un "x3" de galletitas no. */
+export function containerCount(text: string): number | undefined {
+  const source = text.toLowerCase().replace(/\s+/g, " ");
+  const take = (raw: string | undefined): number | undefined => {
+    const value = Number(raw);
+    return value >= 2 && value <= 48 ? value : undefined;
+  };
+  if (/\bsix\s*pack\b/.test(source)) return 6;
+  const after = source.match(
+    /(?:ml|cc|cm3|lts|litros|litro|lt)\s+(\d+)\s*(?:unidades|unidad|latas|lata|botellas|botella)\b/,
+  );
+  if (after) return take(after[1]);
+  if (/(?:ml|cc|cm3|lts|litros|litro|lt)\b/.test(source)) {
+    const word = source.match(/(\d+)\s*(?:unidades|unidad|latas|lata|botellas|botella)\b/);
+    if (word) return take(word[1]);
+  }
+  const volX = source.match(/(?:ml|cc|cm3|lts|litros|litro|lt)\s*[x×]\s*(\d+)\b/);
+  if (volX) return take(volX[1]);
+  const nX = source.match(/(\d+)\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:ml|cc|cm3|lts|litros|litro|lt)\b/);
+  if (nX) return take(nX[1]);
+  const xVol = source.match(/[x×]\s*(\d+)\s+\d+(?:[.,]\d+)?\s*(?:ml|cc|cm3|lt)\b/);
+  if (xVol) return take(xVol[1]);
+  return undefined;
+}
+
+/** Aceite, leche o cerveza: el ml del nombre es volumen. Un polvo puede venderse por kilo. */
+export function nameIsLiquid(name: string): boolean {
+  return /\b(aceites?|leche|cerveza|aguas?|gaseosas?|jugos?|vinagre|vinos?|sidra|mayonesa|ketchup|salsas?|bebidas?)\b/i.test(
+    name,
+  );
+}
+
 /**
  * "x6" o "x 6" al lado de otro tamaño. "x 5 lts" no cuenta: el 5 es el
  * tamaño, no un multiplicador de esos litros. "x 6 un" tampoco: son
@@ -410,6 +451,7 @@ export function isPlaceholderMeasure(amount: number, unit: BaseUnit, name: strin
  * - "x N <peso>" es el peso del paquete (x4 220 grs = 220 g). "x N <volumen>" sí multiplica (x6 473 ml).
  * - "x N saquitos/sobres/filtros" no multiplica: son unidades de adentro y el peso de al lado es el total (x25 saquitos, caja 50 g).
  * - "N x <tamaño>" multiplica (6 x 210 g, 6 x 473 ml). "<volumen>xN" también (473mlx6, 710 ml x 4u).
+ * - "473 cc 6 unidades" son latas: 6 × 473 cc. El peso con un "x N" separado no: puede ser el total del paquete.
  * - "x N <unidad>" es el tamaño, no un segundo factor ("x 5 lts" = 5 l, no 25 l).
  * - Una xN pegada a una palabra que no es unidad ("Px4", "Fx2") no es un pack: manda el tamaño declarado ("1kg").
  */
@@ -452,6 +494,15 @@ export function parsePackSize(text: string): PackSize | null {
       return base;
     }
   }
+  // "473 CC 6 Unidades": cada lata por el conteo. El peso no usa esta forma.
+  const cans = source.match(
+    /(\d+(?:[.,]\d+)?)\s*(ml|cc|cm3)\s+(\d+)\s*(?:unidades|unidad|latas|lata|botellas|botella)\b/i,
+  );
+  if (cans) {
+    const each = toBase(parseNumber(cans[1]), cans[2]);
+    const count = Number(cans[3]);
+    if (each?.unit === "l" && count >= 2 && count <= 48) return { amount: each.amount * count, unit: each.unit };
+  }
   const matches = [...source.matchAll(SINGLE)];
   if (matches.length > 0) {
     const last = matches[matches.length - 1];
@@ -459,7 +510,11 @@ export function parsePackSize(text: string): PackSize | null {
     const base = toBase(quantity, last[2]);
     if (base) {
       const times = packMultiplier(source) ?? (/\bsix\s*pack\b/.test(source) ? 6 : undefined);
-      if (times) return { amount: base.amount * times, unit: base.unit };
+      if (times) {
+        // Un "x3" suelto junto a un peso queda en el peso dicho. El volumen (x6 473 ml) sí multiplica.
+        if (base.unit === "kg") return base;
+        return { amount: base.amount * times, unit: base.unit };
+      }
       return base;
     }
   }
@@ -624,6 +679,22 @@ export function sanePackUnit(input: {
   }
   if (tinyDrink || absurdLiter) {
     return { alert: "La unidad no cierra (volumen o precio por unidad imposible). No se compara por esa unidad." };
+  }
+  const times = detachedMassCount(name);
+  const stated = times ? parsePackSize(name) : undefined;
+  const source = unit.specSource || "";
+  const corroborated = /gramaje|precioporund|unitmultiplier|medicion|product_format|consenso/i.test(source);
+  if (
+    times &&
+    !corroborated &&
+    stated?.unit === "kg" &&
+    unit.unit === "kg" &&
+    Math.abs(stated.amount - unit.amount) / Math.max(unit.amount, 0.001) <= 0.08
+  ) {
+    return {
+      unit,
+      alert: `El nombre trae un pack x${times} y un peso. Sin una ficha que confirme el total, se toma el peso como el del paquete.`,
+    };
   }
   return { unit };
 }
