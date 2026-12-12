@@ -462,6 +462,10 @@ function offDepartment(query: string, product: Product, dominant: string | undef
   const off = paths.some((path) => path.some((segment) => OFF_SEGMENT.test(segment)));
   if (!off) return false;
   if (dominant && sharesSegment(product, dominant)) return false;
+  // Coto guarda las galletitas saladas bajo Snacks. El nombre es la búsqueda; un chip no.
+  const snackOnly = paths.every((path) => path.every((segment) => !OFF_SEGMENT.test(segment) || /\bsnacks?\b/.test(segment)));
+  const cookie = /\bgalletitas?\b|\bcrackers?\b/.test(normalizeQuery(product.name));
+  if (snackOnly && cookie && headMatchesQuery(product, query)) return false;
   return true;
 }
 
@@ -703,10 +707,31 @@ function leafCategory(product: Product): string {
  * Base 4: 500 g queda junto a 1 kg (no arma un grupo de tres que se juzga solo).
  * 250 g sigue en otra banda, así el impalpable no mueve la mediana del kilo.
  */
-function unitGroupKey(product: Product): string {
+/** Oliva no se mide contra girasol, ni el yamaní contra el largo fino. */
+export function productSubtype(name: string): string {
+  const text = normalizeQuery(name);
+  if (/\byamani\b/.test(text)) return "yamani";
+  if (/\bintegral\b/.test(text)) return "integral";
+  if (/\bdeshidrat/.test(text)) return "deshidratada";
+  if (/\boliva\b/.test(text) && /\bgirasol\b/.test(text)) return "mezcla";
+  if (/\boliva\b/.test(text)) return "oliva";
+  if (/\bgirasol\b/.test(text)) return "girasol";
+  return "";
+}
+
+function groupHead(product: Product, query: string | undefined): string {
+  if (query) {
+    const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
+    const hit = significantTokens(query).find((token) => mentionsToken(name, token));
+    if (hit) return hit;
+  }
+  return productHead(product) || "";
+}
+
+function unitGroupKey(product: Product, query?: string): string {
   const unit = product.unit!;
   const band = unit.amount > 0 ? String(Math.round(Math.log(unit.amount) / Math.log(4))) : "0";
-  return [unit.unit, productHead(product) || "", leafCategory(product), band].join("|");
+  return [unit.unit, groupHead(product, query), productSubtype(product.name), leafCategory(product), band].join("|");
 }
 
 /**
@@ -734,7 +759,7 @@ export function markUnitPriceOutliers(products: Product[], query?: string): Prod
     if (!product.available || product.unrelated) continue;
     const unit = product.unit;
     if (!unit || !(unit.pricePerUnit > 0)) continue;
-    const key = unitGroupKey(product);
+    const key = unitGroupKey(product, query);
     const list = groups.get(key) ?? [];
     list.push(product);
     groups.set(key, list);

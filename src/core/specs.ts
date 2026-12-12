@@ -156,16 +156,22 @@ function factsFrom(candidate: SpecCandidate): LooseFact[] {
   // "10 Ud." no declara peso. "10 Gr" en la ficha repite ese conteo y no es el paquete.
   const countedPieces = parsed?.unit === "un";
   if (medidaPack && (medidaPack.unit === "kg" || medidaPack.unit === "l") && !countedPieces) {
+    const named = parsed && (parsed.unit === "kg" || parsed.unit === "l") ? parsed : null;
     const agrees =
-      parsed != null &&
-      parsed.unit === medidaPack.unit &&
-      Math.abs(parsed.amount - medidaPack.amount) / Math.max(medidaPack.amount, 0.001) <= 0.05;
+      named != null &&
+      named.unit === medidaPack.unit &&
+      Math.abs(named.amount - medidaPack.amount) / Math.max(medidaPack.amount, 0.001) <= 0.05;
     // "1 Kg" sin un tamaño en el nombre es la unidad de la ficha, no el paquete.
     const bareOne = Math.abs(medidaPack.amount - 1) < 0.001 && !agrees;
-    if (!bareOne) {
+    // El nombre ya dice un peso o un volumen distinto. Sin PrecioPorUnd que confirme la ficha, manda el nombre.
+    const nameWins =
+      named != null &&
+      (named.unit !== medidaPack.unit ||
+        Math.abs(named.amount - medidaPack.amount) / Math.max(named.amount, medidaPack.amount, 0.001) > 0.05);
+    if (!bareOne && !nameWins) {
       facts.push({
         attribute: medidaPack.unit === "kg" ? "kilograms" : "liters",
-        value: agrees && parsed ? parsed.amount : medidaPack.amount,
+        value: agrees && named ? named.amount : medidaPack.amount,
         confidence: "verified",
         specSource: `${candidate.store}:UnidaddeMedida`,
       });

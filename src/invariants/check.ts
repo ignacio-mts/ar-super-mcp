@@ -1,5 +1,5 @@
 import { headMatchesQuery, priceUnlessUnrelated, productHead } from "../core/fallback.js";
-import { priceSpan } from "../core/money.js";
+import { countTimesMass, parsePackSize, pieceCountBesideSize, priceSpan } from "../core/money.js";
 import type { Product, SearchResult, SetPriceRange } from "../core/types.js";
 import type { CompareGroup } from "../stores/compare.js";
 
@@ -49,8 +49,29 @@ function usable(product: Product): boolean {
 function nameLacksMass(name: string): boolean {
   const text = name.toLowerCase();
   if (/\d+(?:[.,]\d+)?\s*(?:kgm|kg|kgs|kilo|kilos|g|gr|grs|grm|gramos)\b/.test(text)) return false;
+  if (/\d+(?:[.,]\d+)?\s*k\b/.test(text) || /\d+\s*\/\s*\d+\s*k\b/.test(text)) return false;
   if (/x\s*k(?:g|ilo)s?\b|\bpor\s+k(?:g|ilo)s?\b|\baprox\b|\bgranel\b/.test(text)) return false;
   return true;
+}
+
+/** Café, té y condimentos se pagan mucho más caros por kilo que el arroz o la leche. */
+const HIGH_CEILING: Array<{ test: RegExp; maxPerKg: number }> = [
+  { test: /\b(cafe|cafes)\b|nescafe|cafe instant/, maxPerKg: 1_000_000 },
+  { test: /\b(condimento|condimentos|especia|especias|pimienta|azafran|oregano|comino|canela|curcuma)\b/, maxPerKg: 2_000_000 },
+  { test: /\b(te|tes|infusion|infusiones)\b/, maxPerKg: 1_000_000 },
+];
+
+function plainText(value: string): string {
+  return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+export function boundsFor(product: Product, unit: "kg" | "l", bounds: UnitBounds = DEFAULT_BOUNDS): { min: number; max: number } {
+  const min = unit === "kg" ? bounds.minPerKg : bounds.minPerL;
+  const max = unit === "kg" ? bounds.maxPerKg : bounds.maxPerL;
+  if (unit !== "kg") return { min, max };
+  const blob = plainText(`${product.name} ${(product.categories || []).join(" ")}`);
+  const special = HIGH_CEILING.find((entry) => entry.test.test(blob));
+  return { min, max: special ? Math.max(max, special.maxPerKg) : max };
 }
 
 function foodQuery(query: string): boolean {
@@ -79,13 +100,51 @@ function checkProduct(product: Product, query: string, bounds: UnitBounds): Viol
       out.push(productViolation(product, "default-1kg", "Quedó en 1 kg y el nombre no trae un peso."));
     }
     if (product.price != null && (unit.unit === "kg" || unit.unit === "l")) {
-      const min = unit.unit === "kg" ? bounds.minPerKg : bounds.minPerL;
-      const max = unit.unit === "kg" ? bounds.maxPerKg : bounds.maxPerL;
-      if (unit.pricePerUnit < min || unit.pricePerUnit > max) {
+      const band = boundsFor(product, unit.unit, bounds);
+      if (unit.pricePerUnit < band.min || unit.pricePerUnit > band.max) {
         out.push(
-          productViolation(product, "unit-price-bounds", `$${unit.pricePerUnit}/${unit.unit} fuera de ${min}–${max}.`),
+          productViolation(product, "unit-price-bounds", `$${unit.pricePerUnit}/${unit.unit} fuera de ${band.min}–${band.max}.`),
         );
       }
+    }
+    const named = parsePackSize(product.name);
+    if (named && (named.unit === "kg" || named.unit === "l") && named.unit === unit.unit && named.amount > 0) {
+      const gap = Math.abs(named.amount - unit.amount) / named.amount;
+      const source = unit.specSource || "";
+      const sheet = /unidad\s*de\s*medida|unidadmedida|gramaje/i.test(source);
+      const backed = /precioporund/i.test(source);
+      const pieces = pieceCountBesideSize(product.name);
+      const ratio = unit.amount / named.amount;
+      const pieceOk = pieces != null && Math.abs(ratio - pieces) / pieces <= 0.08;
+      const counted = countTimesMass(product.name);
+      const countedTotal = counted ? counted.count * counted.each : 0;
+      const countOk = countedTotal > 0 && Math.abs(unit.amount - countedTotal) / countedTotal <= 0.08;
+      if (gap > 0.08 && sheet && !backed && !pieceOk && !countOk) {
+        out.push(
+          productViolation(
+            product,
+            "sheet-overrode-name",
+            `El nombre dice ${named.amount} ${named.unit} y la ficha publicó ${unit.amount} ${unit.unit} sin que PrecioPorUnd lo confirme.`,
+          ),
+        );
+      }
+    }
+    if (
+      foodQuery(query) &&
+      product.price != null &&
+      product.price > 500 &&
+      unit.unit === "kg" &&
+      unit.amount > 0 &&
+      unit.amount < 0.005 &&
+      !/consenso/i.test(unit.specSource || "")
+    ) {
+      out.push(
+        productViolation(
+          product,
+          "tiny-food-size",
+          `${unit.amount} kg es menos de 5 g y el precio es $${product.price}. Sin consenso de EAN no se compara por kilo.`,
+        ),
+      );
     }
     const beside = product.name.match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|grm|gramos)\s+(\d+)\s*u\b/i);
     if (beside && unit.unit === "kg") {

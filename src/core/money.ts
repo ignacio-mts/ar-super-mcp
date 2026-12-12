@@ -284,6 +284,28 @@ function innerAfter(source: string, end: number): boolean {
  * "80 g 3 u" trae un conteo al lado del tamaño. El nombre solo no multiplica:
  * 210 g 4 u es el paquete de 210 g. El conteo sirve para corroborar un total de la ficha.
  */
+/**
+ * "4u 95g" y "x5 108 g" y "20 x 500 gr": un conteo delante de un peso.
+ * El peso puede ser cada unidad o el paquete. El gramaje o PrecioPorUnd lo deciden.
+ */
+export function countTimesMass(text: string): { count: number; each: number } | undefined {
+  const source = text.toLowerCase().replace(/\s+/g, " ");
+  const mass = String.raw`(?:kg|kgs|kilo|kilos|g|gr|grs|grm|gramos)`;
+  const leading = source.match(new RegExp(String.raw`(\d+)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*${mass}\b`, "i"));
+  const marked = source.match(new RegExp(String.raw`[x×]\s*(\d+)\s+(\d+(?:[.,]\d+)?)\s*${mass}\b`, "i"));
+  const cups = source.match(
+    new RegExp(String.raw`(\d+)\s*(?:unidades|unidad|uni|un|uds|ud|u)\s+(\d+(?:[.,]\d+)?)\s*${mass}\b`, "i"),
+  );
+  const hit = leading || marked || cups;
+  if (!hit) return undefined;
+  const count = Number(hit[1]);
+  const quantity = parseNumber(hit[2]);
+  const unit = hit[0].match(new RegExp(mass, "i"))?.[0] || "";
+  const base = toBase(quantity, unit);
+  if (!base || base.unit !== "kg" || !(count >= 2 && count <= 48) || !(base.amount > 0)) return undefined;
+  return { count, each: base.amount };
+}
+
 export function pieceCountBesideSize(text: string): number | undefined {
   const source = text.toLowerCase().replace(/\s+/g, " ");
   const match = source.match(
@@ -441,6 +463,14 @@ export function parsePackSize(text: string): PackSize | null {
       return base;
     }
   }
+  const fraction = source.match(/(\d+)\s*\/\s*(\d+)\s*k\b/);
+  if (fraction) {
+    const amount = Number(fraction[1]) / Number(fraction[2]);
+    if (amount > 0) return { amount, unit: "kg" };
+  }
+  // "1k" es un kilo. "1kg" ya lo tomó la unidad larga: entre k y g no hay borde de palabra.
+  const shortKilo = source.match(/(?:^|[^a-z0-9])(\d+(?:[.,]\d+)?)\s*k\b/);
+  if (shortKilo) return { amount: parseNumber(shortKilo[1]), unit: "kg" };
   if (nameSaysPerKilo(source)) return { amount: 1, unit: "kg" };
   return parsePaperGrid(source) ?? parseCount(source);
 }
@@ -579,6 +609,12 @@ export function sanePackUnit(input: {
   }
   const tinyDrink = unit.unit === "l" && unit.amount < 0.05 && (drink || formatIsLiter);
   const absurdLiter = unit.unit === "l" && unit.pricePerUnit > 50000;
+  // 1 g de queso a $2.949 no es un gramo: sin otra cadena que confirme, no se publica el $/kg.
+  if (unit.unit === "kg" && unit.amount > 0 && unit.amount < 0.005 && input.price > 500) {
+    return {
+      alert: "Menos de 5 g con un precio alto. No se compara por kilo hasta que otra cadena confirme el tamaño.",
+    };
+  }
   // 75 g de chocolate a un precio alto sigue siendo ese paquete. 200 g a más de
   // $200.000/kg no se sabe si el precio publicado es por kilo.
   const statedTinyPack = unit.unit === "kg" && unit.amount > 0 && unit.amount < 0.1;

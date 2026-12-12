@@ -1,5 +1,5 @@
-import { applyQueryRelevance, normalizeQuery, priceUnlessUnrelated, productHead } from "../core/fallback.js";
-import { farFromMedian, normalizePostal, priceSpan, round2 } from "../core/money.js";
+import { applyQueryRelevance, normalizeQuery, priceUnlessUnrelated, productHead, productSubtype } from "../core/fallback.js";
+import { farFromMedian, normalizePostal, priceSpan, round2, unitPriceFromFactor } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
 
@@ -45,6 +45,74 @@ function sharedUnit(offers: CompareOffer[]): BaseUnit | null {
   const first = units[0];
   if (!first || units.some((unit) => unit !== first)) return null;
   return first;
+}
+
+function near(left: number, right: number): boolean {
+  const scale = Math.max(left, right, 0.001);
+  return Math.abs(left - right) / scale <= 0.08;
+}
+
+/** N o 1/N, un redondeo grosero (0,01 kg contra 0,035) o un gramo imposible. */
+function cleanSizeGap(actual: number, consensus: number): boolean {
+  if (!(actual > 0) || !(consensus > 0)) return false;
+  const ratio = actual / consensus;
+  const nearInt = (value: number) => {
+    const rounded = Math.round(value);
+    return rounded >= 2 && rounded <= 200 && Math.abs(value - rounded) / rounded <= 0.08;
+  };
+  if (nearInt(ratio) || nearInt(1 / ratio)) return true;
+  const grams = actual * 1000;
+  const other = consensus * 1000;
+  const coarse = grams >= 10 && Math.abs(grams - Math.round(grams / 10) * 10) < 0.5;
+  const precise = Math.abs(other - Math.round(other)) < 0.5 && Math.abs(other % 10) >= 1;
+  if (coarse && precise && actual < consensus && other / grams <= 8) return true;
+  return actual < 0.005 && consensus >= 0.005 && consensus / actual <= 200;
+}
+
+function clusterSizes(amounts: number[]): number[][] {
+  const sorted = [...amounts].sort((a, b) => a - b);
+  const groups: number[][] = [];
+  for (const amount of sorted) {
+    const last = groups[groups.length - 1];
+    if (last && amount / last[0] <= 1.08) last.push(amount);
+    else groups.push([amount]);
+  }
+  return groups;
+}
+
+/**
+ * Mismo EAN en varias cadenas: si una sola se va por un factor limpio, manda la mayoría.
+ * El precio de góndola no cambia. Metros distintos (30 m y 120 m) no se tocan.
+ */
+function applySizeConsensus(group: CompareGroup): void {
+  const measured = group.offers.flatMap((offer) => {
+    const unit = offer.product.unit;
+    if (!unit || (unit.unit !== "kg" && unit.unit !== "l") || !(unit.amount > 0)) return [];
+    return [{ offer, amount: unit.amount, unit: unit.unit }];
+  });
+  if (measured.length < 2) return;
+  const unit = measured[0].unit;
+  if (measured.some((row) => row.unit !== unit)) return;
+  const clusters = clusterSizes(measured.map((row) => row.amount)).sort((a, b) => b.length - a.length);
+  const winner = clusters[0];
+  const runner = clusters[1];
+  if (!winner || winner.length < 2 || (runner && winner.length <= runner.length)) return;
+  const consensus = median(winner);
+  for (const row of measured) {
+    if (near(row.amount, consensus)) continue;
+    if (!cleanSizeGap(row.amount, consensus)) continue;
+    const price = row.offer.product.price;
+    if (!(price != null && price > 0)) continue;
+    const next = unitPriceFromFactor(consensus, unit, price);
+    if (!next) continue;
+    const note = `Consenso de EAN: ${row.amount} ${unit} no cierra con ${round2(consensus)} ${unit} de las otras cadenas. Se compara con ese tamaño.`;
+    row.offer.product = {
+      ...row.offer.product,
+      unit: { ...next, confidence: "inferred", specSource: "ean:consenso" },
+    };
+    row.offer.alert = note;
+    group.alerts.push(`${row.offer.storeName}: ${note}`);
+  }
 }
 
 /** Mismo EAN con 30 m en una cadena y 120 m en otra: no comparar el $/m. */
@@ -142,7 +210,7 @@ function markCrossGroupOutliers(groups: CompareGroup[]): void {
     const priced = group.offers.filter((offer) => usablePrice(offer) && !offer.product.unrelated);
     if (!priced.length || !group.comparableUnit) continue;
     const sample = priced[0].product;
-    const key = [group.comparableUnit, productHead(sample) ?? "", leafCategory(sample)].join("|");
+    const key = [group.comparableUnit, productHead(sample) ?? "", productSubtype(sample.name), leafCategory(sample)].join("|");
     const list = buckets.get(key) ?? [];
     list.push(group);
     buckets.set(key, list);
@@ -157,6 +225,12 @@ function markCrossGroupOutliers(groups: CompareGroup[]): void {
     if (!(mid > 0)) continue;
     bucket.forEach((group, index) => {
       if (!farFromMedian(values[index], mid)) return;
+      const own = group.offers.filter((item) => usablePrice(item) && !item.product.unrelated);
+      if (own.length >= 3) {
+        const ownValues = own.map((offer) => offerValue(offer, group.comparableUnit));
+        const ownMid = median(ownValues);
+        if (ownMid > 0 && ownValues.every((value) => !farFromMedian(value, ownMid))) return;
+      }
       const alert = `Outlier: precio ${round2(values[index])} alejado de la mediana de grupos comparables (${round2(mid)}), más de 3 veces o menos de un tercio.`;
       for (const offer of group.offers.filter((item) => usablePrice(item) && !item.product.unrelated)) {
         offer.outlier = true;
@@ -251,6 +325,7 @@ export function groupOffers(results: SearchResult[]): CompareGroup[] {
   }
   const groups = [...byKey.values(), ...loose];
   for (const group of groups) {
+    if (group.ean) applySizeConsensus(group);
     if (group.ean) {
       const deciding = decidingOffers(group.offers);
       const unit = sharedUnit(deciding);

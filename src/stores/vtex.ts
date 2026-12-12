@@ -9,6 +9,7 @@ import {
   pesosFromMaybeCents,
   nameSaysPerKilo,
   nameSaysPackage,
+  countTimesMass,
   parsePackSize,
   pieceCountBesideSize,
   priceSpan,
@@ -59,6 +60,24 @@ function corroboratePieceCount(
     confidence: "verified",
     specSource: fromGramaje.specSource || "vtex:gramaje",
   };
+}
+
+/**
+ * "4u 95g" o "x5 108 g": el gramaje igual a N × el peso es el paquete.
+ * Si el gramaje repite el peso chico, ese peso ya es el total y no se multiplica.
+ */
+function corroborateCountTimesMass(
+  name: string,
+  fromName: UnitPrice | undefined,
+  fromGramaje: UnitPrice | undefined,
+): UnitPrice | undefined {
+  const counted = countTimesMass(name);
+  if (!counted || !fromName || !fromGramaje) return undefined;
+  if (fromName.unit !== "kg" || fromGramaje.unit !== "kg") return undefined;
+  if (Math.abs(fromName.amount - counted.each) / counted.each > 0.08) return undefined;
+  const total = counted.count * counted.each;
+  if (!(total > 0) || Math.abs(fromGramaje.amount - total) / total > 0.08) return undefined;
+  return { ...fromGramaje, confidence: "verified", specSource: fromGramaje.specSource || "vtex:gramaje" };
 }
 
 export interface VtexConfig {
@@ -176,9 +195,15 @@ export function mapVtexProduct(
   const fromMeasure = published != null ? unitPriceFromMeasurement(item, published) : undefined;
   const measuredContent = catalogContent(item, fromMeasure);
   const fromReference = published != null ? unitFromReferencePrice(raw, name, published) : undefined;
-  const corroborated = corroboratePieceCount(name, fromName ?? fromSpecs, fromGramaje);
+  const corroborated =
+    corroboratePieceCount(name, fromName ?? fromSpecs, fromGramaje) ||
+    corroborateCountTimesMass(name, fromName ?? fromSpecs, fromGramaje);
+  const sheetBacked = published != null ? unitFromCorroboratedSheet(raw, name, published, fromGramaje) : undefined;
+  const innerCase = published != null ? unitFromInnerCase(raw, name, published) : undefined;
   let picked =
     corroborated ||
+    innerCase ||
+    sheetBacked ||
     weighed.unit ||
     (measuredContent && fromName && measuredContent.unit !== fromName.unit ? measuredContent : undefined) ||
     fromReference ||
@@ -352,6 +377,65 @@ function gramajePricesPerKilo(raw: Record<string, unknown>): boolean {
 }
 
 /**
+ * La ficha (UnidaddeMedida o gramaje) no coincide con el peso del nombre.
+ * PrecioPorUnd cierra con el tamaño de la ficha: ese tamaño es el paquete.
+ * Si el ratio no cierra, no se devuelve nada y queda el nombre.
+ */
+function unitFromCorroboratedSheet(
+  raw: Record<string, unknown>,
+  name: string,
+  price: number,
+  fromGramaje: UnitPrice | undefined,
+): UnitPrice | undefined {
+  const named = parsePackSize(name);
+  if (!named || (named.unit !== "kg" && named.unit !== "l") || !(price > 0)) return undefined;
+  const perRaw = specString(raw, "PrecioPorUnd");
+  if (!perRaw) return undefined;
+  const perUnit = sheetMoney(perRaw);
+  if (!perUnit) return undefined;
+  const ratio = price / perUnit;
+  const sheet = parsePackSize(specString(raw, "UnidaddeMedida") || "");
+  const candidates: Array<{ amount: number; unit: "kg" | "l" }> = [];
+  if (sheet && (sheet.unit === "kg" || sheet.unit === "l")) candidates.push({ amount: sheet.amount, unit: sheet.unit });
+  if (fromGramaje && (fromGramaje.unit === "kg" || fromGramaje.unit === "l")) {
+    candidates.push({ amount: fromGramaje.amount, unit: fromGramaje.unit });
+  }
+  for (const candidate of candidates) {
+    // "1 Kg" / "1 LT" es la unidad del PrecioPorUnd, no un paquete de 1. Eso lo resuelve unitFromReferencePrice.
+    if (Math.abs(candidate.amount - 1) <= 0.05) continue;
+    const agrees =
+      candidate.unit === named.unit &&
+      Math.abs(candidate.amount - named.amount) / Math.max(named.amount, 0.001) <= 0.08;
+    if (agrees) continue;
+    if (!(candidate.amount > 0) || Math.abs(ratio - candidate.amount) / candidate.amount > 0.08) continue;
+    const unit = unitPriceFromFactor(candidate.amount, candidate.unit, price);
+    if (!unit) continue;
+    return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
+  }
+  return undefined;
+}
+
+/**
+ * "20 x 500 Gr" con PrecioPorUnd que cierra con 500 g es el paquete, no el bulto de 20.
+ * Si el ratio cierra con el total multiplicado, se deja ese total.
+ */
+function unitFromInnerCase(raw: Record<string, unknown>, name: string, price: number): UnitPrice | undefined {
+  const counted = countTimesMass(name);
+  if (!counted || !(price > 0)) return undefined;
+  const perRaw = specString(raw, "PrecioPorUnd");
+  if (!perRaw) return undefined;
+  const perUnit = sheetMoney(perRaw);
+  if (!perUnit) return undefined;
+  const ratio = price / perUnit;
+  const total = counted.count * counted.each;
+  if (!(counted.each > 0) || Math.abs(ratio - counted.each) / counted.each > 0.08) return undefined;
+  if (Math.abs(ratio - total) / total <= 0.08) return undefined;
+  const unit = unitPriceFromFactor(counted.each, "kg", price);
+  if (!unit) return undefined;
+  return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
+}
+
+/**
  * "UnidaddeMedida: 1 Kg" en Día es la unidad del precio de referencia.
  * Si PrecioPorUnd coincide con el precio de góndola, ese precio ya es por kilo.
  * Si el nombre trae un peso (85 g, 150 g), la ficha es la leyenda por kilo y no pisa el paquete.
@@ -439,8 +523,10 @@ function shelfPerKilogram(
   if (nameSaysPerKilo(name)) return { unit: unitPricePerKilo(price, "nombre:aprox") };
   // "1000 cc" es un litro. Una leyenda "a 1 kg" con factor 1 no pisa ese volumen.
   const namedVolume = parsePackSize(name)?.unit === "l";
+  // Un peso explícito distinto de 1 kg (arvejas 300 g) gana a la leyenda genérica "a 1 kg".
+  const explicitPack = named != null && Math.abs(named - 1) > 0.05;
   // "UnidaddeMedida: 1 Kg" en un producto que no se vende por kilo no es el paquete.
-  if (!namedVolume && (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg))) {
+  if (!namedVolume && !explicitPack && (gramajePricesPerKilo(raw) || (sheetPriceIsPerKilo(raw, price, named) && isKg))) {
     return { unit: unitPricePerKilo(price, "vtex:measurementUnit") };
   }
   if (isKg && Number.isFinite(multiplier) && multiplier > 0 && multiplier < 1) {
