@@ -1,4 +1,5 @@
 import { headMatchesQuery, priceUnlessUnrelated, productHead } from "../core/fallback.js";
+import { consensusOverrodeExplicitName } from "../core/offer-unit.js";
 import { containerCount, countTimesMass, detachedMassCount, parsePackSize, pieceCountBesideSize, priceSpan } from "../core/money.js";
 import type { Product, SearchResult, SetPriceRange } from "../core/types.js";
 import type { CompareGroup } from "../stores/compare.js";
@@ -111,14 +112,17 @@ function checkProduct(product: Product, query: string, bounds: UnitBounds): Viol
     if (named && (named.unit === "kg" || named.unit === "l") && named.unit === unit.unit && named.amount > 0) {
       const gap = Math.abs(named.amount - unit.amount) / named.amount;
       const source = unit.specSource || "";
-      const sheet = /unidad\s*de\s*medida|unidadmedida|gramaje/i.test(source);
+      const sheet = /unidad\s*de\s*medida|unidadmedida|gramaje|product_format/i.test(source);
       const backed = /precioporund/i.test(source);
       const pieces = pieceCountBesideSize(product.name);
       const ratio = unit.amount / named.amount;
       const pieceOk = pieces != null && Math.abs(ratio - pieces) / pieces <= 0.08;
-      const counted = countTimesMass(product.name);
+      const detached = detachedMassCount(product.name);
+      const counted = countTimesMass(product.name) ?? (detached ? { count: detached, each: named.amount } : undefined);
       const countedTotal = counted ? counted.count * counted.each : 0;
-      const countOk = countedTotal > 0 && Math.abs(unit.amount - countedTotal) / countedTotal <= 0.08;
+      // 1 kg no confirma 3 × 324 g. El total tiene que ser ese kilo, no uno parecido.
+      const placeholderTotal = Math.abs(unit.amount - 1) <= 0.001 && countedTotal > 0 && Math.abs(countedTotal - 1) > 0.02;
+      const countOk = countedTotal > 0 && Math.abs(unit.amount - countedTotal) / countedTotal <= 0.08 && !placeholderTotal;
       if (gap > 0.08 && sheet && !backed && !pieceOk && !countOk) {
         out.push(
           productViolation(
@@ -370,6 +374,17 @@ export function checkCompare(
         code: "ean-size-diverges",
         name: products[0]?.name,
         detail: `El EAN ${ean} mide ${min} en una cadena y ${max} en otra.`,
+      });
+    }
+    for (const product of products) {
+      const published = product.unit;
+      if (!published || published.specSource !== "ean:consenso") continue;
+      if (published.unit !== "kg" && published.unit !== "l") continue;
+      if (!consensusOverrodeExplicitName(product.name, published.amount, published.unit)) continue;
+      out.push({
+        code: "consensus-overrode-explicit",
+        name: product.name,
+        detail: `El consenso de EAN publicó ${published.amount} ${published.unit} y el nombre ya dice otro tamaño.`,
       });
     }
   }

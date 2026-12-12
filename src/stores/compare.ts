@@ -1,4 +1,5 @@
 import { applyQueryRelevance, headMatchesQuery, normalizeQuery, priceUnlessUnrelated, productHead, productSubtype } from "../core/fallback.js";
+import { explicitSizeBlocksConsensus } from "../core/offer-unit.js";
 import { containerCount, farFromMedian, normalizePostal, parsePackSize, priceSpan, round2, unitPriceFromFactor } from "../core/money.js";
 import { enrichComparedProducts } from "../core/specs.js";
 import type { BaseUnit, Product, SearchResult, SetPriceRange, StoreAdapter, StoreContext } from "../core/types.js";
@@ -126,6 +127,7 @@ function applySizeConsensus(group: CompareGroup): void {
   const apply = (offer: CompareOffer, amount: number) => {
     if (near(amount, consensus) || !cleanSizeGap(amount, consensus)) return;
     if (countsExplain(offer.product.name, amount, consensus, winnerNames)) return;
+    if (explicitSizeBlocksConsensus(offer.product.name, amount, unit, consensus)) return;
     const price = offer.product.price;
     if (!(price != null && price > 0)) return;
     const next = unitPriceFromFactor(consensus, unit, price);

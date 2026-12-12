@@ -17,6 +17,7 @@ import {
   unitPricePerKilo,
 } from "../core/money.js";
 import { bestEffectivePrice, promosFromCoto } from "../core/promos.js";
+import { equalsPackTotal, preferExplicitName } from "../core/offer-unit.js";
 import { resolveSpecs, specSheetFromCoto, unitFromSpecs } from "../core/specs.js";
 import type { LocationOption, Product, SearchResult, StoreAdapter, StoreContext } from "../core/types.js";
 
@@ -98,14 +99,11 @@ export function mapCotoHit(hit: CotoHit, storeId: string): Product | null {
         : unitFromSpecs(specs, publishedPreview) || unitPriceFromPack(name, publishedPreview) || formatUnit;
   const times = detachedMassCount(name);
   const named = parsePackSize(name);
-  if (
-    times &&
-    named?.unit === "kg" &&
-    formatUnit?.unit === "kg" &&
-    Math.abs(formatUnit.amount - named.amount * times) / (named.amount * times) <= 0.08
-  ) {
+  // product_format solo confirma el pack si es N × el peso del nombre. 1 kg no es 0,972 kg.
+  if (times && named?.unit === "kg" && formatUnit?.unit === "kg" && equalsPackTotal(formatUnit.amount, named.amount, times)) {
     parsedUnit = { ...formatUnit, confidence: "verified", specSource: "coto:product_format" };
   }
+  if (publishedPreview != null) parsedUnit = preferExplicitName(name, publishedPreview, parsedUnit);
   const sane = sanePackUnit({
     name,
     price: publishedPreview ?? 0,

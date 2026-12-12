@@ -1,4 +1,5 @@
 import { parsePackSize, sanePackUnit, unitPriceFromPack } from "./money.js";
+import { preferExplicitName, resolveOfferUnit } from "./offer-unit.js";
 import { normalizeQuery } from "./fallback.js";
 import type { Product, ProductSpecs, SpecFact, UnitPrice } from "./types.js";
 
@@ -370,7 +371,18 @@ export function applySpecs(product: Product, specs: ProductSpecs): Product {
     delete rest.unit;
     return rest;
   }
-  const priced = unitFromSpecs(specs, product.price);
+  const peers = unitFromSpecs(specs, product.price);
+  const own = product.specs ? unitFromSpecs(product.specs, product.price) : undefined;
+  const offer = resolveOfferUnit({
+    name: product.name,
+    price: product.price,
+    sheet: product.specSheet ?? {},
+    fromSpecs: own,
+  });
+  // Metros y rollos pueden venir de otra cadena. El kilo o el litro salen del mismo cálculo que la búsqueda.
+  const paper = peers?.unit === "m" || (peers?.unit === "un" && (peers.rolls ?? 0) >= 1 && !offer.ahead);
+  const chosen = paper ? peers : offer.ahead || offer.rest || peers;
+  const priced = preferExplicitName(product.name, product.price, chosen);
   if (!priced) return { ...product, specs };
   const sane = sanePackUnit({ name: product.name, price: product.price ?? 0, unit: priced });
   if (!sane.unit) {

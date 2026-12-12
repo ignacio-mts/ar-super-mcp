@@ -9,21 +9,16 @@ import {
   pesosFromMaybeCents,
   nameSaysPerKilo,
   nameSaysPackage,
-  countTimesMass,
-  detachedMassCount,
-  nameIsLiquid,
   parsePackSize,
-  pieceCountBesideSize,
   priceSpan,
   publishPrice,
   round2,
   isPlaceholderMeasure,
   sanePackUnit,
   unitPriceFromFactor,
-  unitPriceFromGramaje,
-  unitPriceFromPack,
   unitPricePerKilo,
 } from "../core/money.js";
+import { preferExplicitName, resolveOfferUnit } from "../core/offer-unit.js";
 import { resolveSpecs, specSheetFromVtex, unitFromSpecs } from "../core/specs.js";
 import { bestEffectivePrice, promosFromVtexProduct, withImplicitPromo } from "../core/promos.js";
 import type {
@@ -39,76 +34,6 @@ import type {
   StoreContext,
   UnitPrice,
 } from "../core/types.js";
-
-/**
- * "80 g 3 u" en el nombre es 80 g. Si el gramaje es ~3 veces eso, la ficha confirma
- * que 80 g es cada unidad y el total es el gramaje. Si el gramaje coincide con el
- * tamaño del nombre (210 g 4 u con factor 0,21, o 240 g 3 u con factor 0,24), no se multiplica.
- */
-function corroboratePieceCount(
-  name: string,
-  fromName: UnitPrice | undefined,
-  fromGramaje: UnitPrice | undefined,
-): UnitPrice | undefined {
-  const pieces = pieceCountBesideSize(name);
-  if (!pieces || !fromName || !fromGramaje) return undefined;
-  if (fromName.unit !== "kg" && fromName.unit !== "l") return undefined;
-  if (fromGramaje.unit !== fromName.unit) return undefined;
-  if (fromName.amount <= 0) return undefined;
-  const ratio = fromGramaje.amount / fromName.amount;
-  if (!(ratio > 1.2) || Math.abs(ratio - pieces) / pieces > 0.08) return undefined;
-  return {
-    ...fromGramaje,
-    confidence: "verified",
-    specSource: fromGramaje.specSource || "vtex:gramaje",
-  };
-}
-
-/**
- * "4u 95g" o "x5 108 g": el gramaje igual a N × el peso es el paquete.
- * Si el gramaje repite el peso chico, ese peso ya es el total y no se multiplica.
- */
-function corroborateCountTimesMass(
-  name: string,
-  fromName: UnitPrice | undefined,
-  fromGramaje: UnitPrice | undefined,
-): UnitPrice | undefined {
-  const counted = countTimesMass(name);
-  if (!counted || !fromName || !fromGramaje) return undefined;
-  if (fromName.unit !== "kg" || fromGramaje.unit !== "kg") return undefined;
-  if (Math.abs(fromName.amount - counted.each) / counted.each > 0.08) return undefined;
-  const total = counted.count * counted.each;
-  if (!(total > 0) || Math.abs(fromGramaje.amount - total) / total > 0.08) return undefined;
-  return { ...fromGramaje, confidence: "verified", specSource: fromGramaje.specSource || "vtex:gramaje" };
-}
-
-/**
- * "Pack X3 … 324 g": el gramaje o PrecioPorUnd igual a 3 × 324 g confirma el total.
- * Sin eso, el peso del nombre queda como el paquete.
- */
-function corroborateDetachedPack(
-  raw: Record<string, unknown>,
-  name: string,
-  price: number,
-  fromGramaje: UnitPrice | undefined,
-): UnitPrice | undefined {
-  const times = detachedMassCount(name);
-  const named = parsePackSize(name);
-  if (!times || !named || named.unit !== "kg" || !(price > 0)) return undefined;
-  const total = named.amount * times;
-  if (!(total > 0)) return undefined;
-  if (fromGramaje?.unit === "kg" && Math.abs(fromGramaje.amount - total) / total <= 0.08) {
-    return { ...fromGramaje, confidence: "verified", specSource: fromGramaje.specSource || "vtex:gramaje" };
-  }
-  const perRaw = specString(raw, "PrecioPorUnd");
-  if (!perRaw) return undefined;
-  const perUnit = sheetMoney(perRaw);
-  if (!perUnit) return undefined;
-  if (Math.abs(price / perUnit - total) / total > 0.08) return undefined;
-  const unit = unitPriceFromFactor(total, "kg", price);
-  if (!unit) return undefined;
-  return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
-}
 
 export interface VtexConfig {
   id: string;
@@ -203,48 +128,27 @@ export function mapVtexProduct(
   const ean = item.ean ? String(item.ean) : undefined;
   const name = String(raw.productName || item.nameComplete || item.name || "");
   const brand = raw.brand ? String(raw.brand) : undefined;
-  const specSheet = specSheetFromVtex(raw);
+  const specSheet = enrichUnitSheet(raw, specSheetFromVtex(raw));
   const specs = resolveSpecs({ store: storeId, name, brand, ean, sheet: specSheet });
   const shelf = publishPrice(prices.price);
   const household = /rollo|papel higien|gaseosa|detergente/.test(name.toLowerCase());
   const published = available ? shelf : null;
   const weighed = published != null ? shelfPerKilogram(item, raw, name, published) : {};
   const fromSpecs = published != null ? unitFromSpecs(specs, published) : undefined;
-  const fromName = published != null ? unitPriceFromPack(name, published) : undefined;
-  const fromGramaje =
-    published != null
-      ? unitPriceFromGramaje(
-          {
-            factor: specString(raw, "Gramaje factor de conversión"),
-            consumo: specString(raw, "Gramaje de unidad de consumo"),
-            unit: specString(raw, "Gramaje de unidad de medida"),
-          },
-          published,
-        )
-      : undefined;
+  const sized = published != null ? resolveOfferUnit({ name, price: published, sheet: specSheet, fromSpecs }) : {};
   const fromMeasure = published != null ? unitPriceFromMeasurement(item, published) : undefined;
   const measuredContent = catalogContent(item, fromMeasure);
-  const fromReference = published != null ? unitFromReferencePrice(raw, name, published) : undefined;
-  const corroborated =
-    corroboratePieceCount(name, fromName ?? fromSpecs, fromGramaje) ||
-    corroborateCountTimesMass(name, fromName ?? fromSpecs, fromGramaje) ||
-    (published != null ? corroborateDetachedPack(raw, name, published, fromGramaje) : undefined);
-  const sheetBacked = published != null ? unitFromCorroboratedSheet(raw, name, published, fromGramaje) : undefined;
-  const innerCase = published != null ? unitFromInnerCase(raw, name, published) : undefined;
   let picked =
-    corroborated ||
-    innerCase ||
-    sheetBacked ||
+    sized.ahead ||
     weighed.unit ||
-    (measuredContent && fromName && measuredContent.unit !== fromName.unit ? measuredContent : undefined) ||
-    fromReference ||
-    fromSpecs ||
-    fromName ||
+    (measuredContent && sized.fromName && measuredContent.unit !== sized.fromName.unit ? measuredContent : undefined) ||
+    sized.rest ||
     fromMeasure ||
-    (published != null ? combineUnitPrices(fromName, fromGramaje, published) : undefined);
+    (published != null ? combineUnitPrices(sized.fromName, sized.fromGramaje, published) : undefined);
   if (picked && isPlaceholderMeasure(picked.amount, picked.unit, name) && !weighed.unit && !measuredContent) {
-    picked = fromName;
+    picked = sized.fromName;
   }
+  if (published != null) picked = preferExplicitName(name, published, picked);
   const sane = sanePackUnit({ name, price: published ?? 0, unit: picked });
   const unit = published != null ? sane.unit : undefined;
   if (unit?.specSource === "vtex:PrecioPorUnd") {
@@ -407,107 +311,21 @@ function gramajePricesPerKilo(raw: Record<string, unknown>): boolean {
   return /a\s*1\s*k(?:g|ilo)|por\s*k(?:g|ilo)/.test(text);
 }
 
-/**
- * La ficha (UnidaddeMedida o gramaje) no coincide con el peso del nombre.
- * PrecioPorUnd cierra con el tamaño de la ficha: ese tamaño es el paquete.
- * Si el ratio no cierra, no se devuelve nada y queda el nombre.
- */
-function unitFromCorroboratedSheet(
-  raw: Record<string, unknown>,
-  name: string,
-  price: number,
-  fromGramaje: UnitPrice | undefined,
-): UnitPrice | undefined {
-  const named = parsePackSize(name);
-  if (!named || (named.unit !== "kg" && named.unit !== "l") || !(price > 0)) return undefined;
-  const perRaw = specString(raw, "PrecioPorUnd");
-  if (!perRaw) return undefined;
-  const perUnit = sheetMoney(perRaw);
-  if (!perUnit) return undefined;
-  const ratio = price / perUnit;
-  const sheet = parsePackSize(specString(raw, "UnidaddeMedida") || "");
-  const candidates: Array<{ amount: number; unit: "kg" | "l" }> = [];
-  if (sheet && (sheet.unit === "kg" || sheet.unit === "l")) candidates.push({ amount: sheet.amount, unit: sheet.unit });
-  if (fromGramaje && (fromGramaje.unit === "kg" || fromGramaje.unit === "l")) {
-    candidates.push({ amount: fromGramaje.amount, unit: fromGramaje.unit });
+function enrichUnitSheet(raw: Record<string, unknown>, sheet: Record<string, string>): Record<string, string> {
+  const next = { ...sheet };
+  for (const key of [
+    "PrecioPorUnd",
+    "UnidaddeMedida",
+    "Gramaje factor de conversión",
+    "Gramaje de unidad de consumo",
+    "Gramaje de unidad de medida",
+    "Gramaje descripción de medida",
+  ]) {
+    if (next[key]) continue;
+    const value = specString(raw, key);
+    if (value) next[key] = value;
   }
-  for (const candidate of candidates) {
-    // "1 Kg" / "1 LT" es la unidad del PrecioPorUnd, no un paquete de 1. Eso lo resuelve unitFromReferencePrice.
-    if (Math.abs(candidate.amount - 1) <= 0.05) continue;
-    const agrees =
-      candidate.unit === named.unit &&
-      Math.abs(candidate.amount - named.amount) / Math.max(named.amount, 0.001) <= 0.08;
-    if (agrees) continue;
-    // "500 ml" de aceite no pasa a 0,5 kg porque el número coincida. El polvo sí puede.
-    if (named.unit === "l" && candidate.unit === "kg" && nameIsLiquid(name)) continue;
-    if (!(candidate.amount > 0) || Math.abs(ratio - candidate.amount) / candidate.amount > 0.08) continue;
-    const unit = unitPriceFromFactor(candidate.amount, candidate.unit, price);
-    if (!unit) continue;
-    return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
-  }
-  return undefined;
-}
-
-/**
- * "20 x 500 Gr" con PrecioPorUnd que cierra con 500 g es el paquete, no el bulto de 20.
- * Si el ratio cierra con el total multiplicado, se deja ese total.
- */
-function unitFromInnerCase(raw: Record<string, unknown>, name: string, price: number): UnitPrice | undefined {
-  const counted = countTimesMass(name);
-  if (!counted || !(price > 0)) return undefined;
-  const perRaw = specString(raw, "PrecioPorUnd");
-  if (!perRaw) return undefined;
-  const perUnit = sheetMoney(perRaw);
-  if (!perUnit) return undefined;
-  const ratio = price / perUnit;
-  const total = counted.count * counted.each;
-  if (!(counted.each > 0) || Math.abs(ratio - counted.each) / counted.each > 0.08) return undefined;
-  if (Math.abs(ratio - total) / total <= 0.08) return undefined;
-  const unit = unitPriceFromFactor(counted.each, "kg", price);
-  if (!unit) return undefined;
-  return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
-}
-
-/**
- * "UnidaddeMedida: 1 Kg" en Día es la unidad del precio de referencia.
- * Si PrecioPorUnd coincide con el precio de góndola, ese precio ya es por kilo.
- * Si el nombre trae un peso (85 g, 150 g), la ficha es la leyenda por kilo y no pisa el paquete.
- */
-function sheetMoney(raw: string): number | undefined {
-  const text = raw.trim();
-  if (!text) return undefined;
-  if (/,\d{1,2}$/.test(text)) {
-    const value = Number(text.replace(/\./g, "").replace(",", "."));
-    return Number.isFinite(value) && value > 0 ? value : undefined;
-  }
-  const plain = Number(text.replace(/,/g, ""));
-  return Number.isFinite(plain) && plain > 0 ? plain : undefined;
-}
-
-/**
- * "UnidaddeMedida: 1 Kg" junto con PrecioPorUnd es el precio de 1 kg, no un campo "peso".
- * Si la góndola / ese precio da el mismo número que el nombre (800 ml → 0,8) pero en
- * otra dimensión, manda la unidad de la ficha: el polvo de 800 ml a $5.225/kg es 0,8 kg.
- * Si el número no cierra, o no hay PrecioPorUnd, no se inventa el kilo.
- */
-function unitFromReferencePrice(raw: Record<string, unknown>, name: string, price: number): UnitPrice | undefined {
-  const medida = specString(raw, "UnidaddeMedida");
-  const perRaw = specString(raw, "PrecioPorUnd");
-  if (!medida || !perRaw || !(price > 0)) return undefined;
-  const sheet = parsePackSize(medida);
-  if (!sheet || (sheet.unit !== "kg" && sheet.unit !== "l") || Math.abs(sheet.amount - 1) > 0.05) return undefined;
-  const perUnit = sheetMoney(perRaw);
-  if (!perUnit) return undefined;
-  const ratio = price / perUnit;
-  if (!(ratio > 0.05 && ratio < 20)) return undefined;
-  const named = parsePackSize(name);
-  if (!named || !(named.amount > 0)) return undefined;
-  if (Math.abs(named.amount - ratio) / named.amount > 0.08) return undefined;
-  if (named.unit === sheet.unit) return undefined;
-  if (named.unit === "l" && sheet.unit === "kg" && nameIsLiquid(name)) return undefined;
-  const unit = unitPriceFromFactor(ratio, sheet.unit, price);
-  if (!unit) return undefined;
-  return { ...unit, confidence: "verified", specSource: "vtex:PrecioPorUnd" };
+  return next;
 }
 
 function sheetPriceIsPerKilo(raw: Record<string, unknown>, price: number, named: number | undefined): boolean {
