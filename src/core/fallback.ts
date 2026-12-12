@@ -165,14 +165,28 @@ function inflection(extra: string): boolean {
   return extra === "s" || extra === "es";
 }
 
+function wordMatches(word: string, token: string): boolean {
+  if (!word) return false;
+  if (word === token) return true;
+  if (word.startsWith(token) && inflection(word.slice(token.length))) return true;
+  if (token.startsWith(word) && word.length >= 3 && inflection(token.slice(word.length))) return true;
+  return false;
+}
+
 /** "integral" matchea "integrales" y "huevos" matchea "huevo". "pan" no matchea "empanada" ni "arrocera". */
 function wordHasToken(blob: string, token: string): boolean {
-  return blob.split(" ").some((word) => {
-    if (!word) return false;
-    if (word === token) return true;
-    if (word.startsWith(token) && inflection(word.slice(token.length))) return true;
-    if (token.startsWith(word) && word.length >= 3 && inflection(token.slice(word.length))) return true;
-    return false;
+  return blob.split(" ").some((word) => wordMatches(word, token));
+}
+
+/**
+ * Igual que wordHasToken, pero "sin azúcar" / "sin TACC" no cuenta como mención.
+ * Si el término aparece otra vez sin el "sin", esa sí cuenta.
+ */
+function mentionsToken(blob: string, token: string): boolean {
+  const words = blob.split(" ").filter((word) => word.length > 0);
+  return words.some((word, index) => {
+    if (index > 0 && words[index - 1] === "sin") return false;
+    return wordMatches(word, token);
   });
 }
 
@@ -381,15 +395,16 @@ function categoryPaths(product: Product): string[][] {
 
 function tokenScore(product: Product, tokens: string[]): number {
   const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
-  return tokens.reduce((sum, token) => sum + (wordHasToken(name, token) ? 1 : 0), 0);
+  return tokens.reduce((sum, token) => sum + (mentionsToken(name, token) ? 1 : 0), 0);
 }
 
 /**
  * La rama que comparten los resultados que mejor coinciden con la búsqueda.
  * Se salta la raíz genérica (Frescos, Almacén): el salamín también es Frescos.
- * Entre las ramas que están en todos esos resultados, queda la más alta.
+ * Entre las ramas con la misma cantidad de anclas, queda la más alta.
+ * Con preferDeep, queda la más específica: la familia (Aves) y no el departamento.
  */
-function dominantSegment(products: Product[], tokens: string[]): string | undefined {
+function dominantSegment(products: Product[], tokens: string[], preferDeep = false): string | undefined {
   if (!tokens.length) return undefined;
   const scored = products.map((product) => ({ product, score: tokenScore(product, tokens) }));
   const max = Math.max(0, ...scored.map((row) => row.score));
@@ -417,7 +432,7 @@ function dominantSegment(products: Product[], tokens: string[]): string | undefi
   let best: { segment: string; depth: number } | undefined;
   for (const [segment, stat] of counts) {
     if (stat.count !== maxCount) continue;
-    if (!best || stat.depth < best.depth) best = { segment, depth: stat.depth };
+    if (!best || (preferDeep ? stat.depth > best.depth : stat.depth < best.depth)) best = { segment, depth: stat.depth };
   }
   return best?.segment;
 }
@@ -472,26 +487,54 @@ export function headMatchesQuery(product: Product, query: string): boolean {
   return significantTokens(query).some((token) => wordHasToken(head, token) || wordHasToken(token, head));
 }
 
-/** El nombre no dice lo que se buscó. La categoría "azúcar y edulcorantes" no alcanza. */
+/** El nombre no dice lo que se buscó. "Sin azúcar" no cuenta como mención de azúcar. */
 function nameMissesQuery(product: Product, query: string): boolean {
   const tokens = significantTokens(query);
   if (!tokens.length) return false;
   const name = normalizeQuery(`${product.name} ${product.brand || ""}`);
-  return tokens.every((token) => !wordHasToken(name, token));
+  return tokens.every((token) => !mentionsToken(name, token));
+}
+
+/** Primera palabra de una rama: "pollo trozado" es pollo; "galletas de arroz" no es arroz. */
+function segmentLead(segment: string): string | undefined {
+  const tokens = segment.split(" ").filter((token) => token.length >= 3 && !QUERY_STOP.has(token));
+  return tokens[0];
+}
+
+/**
+ * La rama está encabezada por lo que se buscó (Pollo, Pollo trozado).
+ * En un estante mixto ("azúcar y edulcorantes") el otro producto del nombre no entra.
+ */
+function categoryLedByQuery(product: Product, query: string): boolean {
+  const tokens = significantTokens(query);
+  const head = productHead(product);
+  if (!tokens.length) return false;
+  for (const path of categoryPaths(product)) {
+    for (const segment of path) {
+      const lead = segmentLead(segment);
+      if (!lead || !tokens.some((token) => wordHasToken(lead, token) || wordHasToken(token, lead))) continue;
+      if (head && tokens.every((token) => !wordHasToken(head, token)) && wordHasToken(segment, head)) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Manda al final lo que no es de la categoría y lo deja fuera del priceRange. */
 export function applyQueryRelevance(query: string, products: Product[]): Product[] {
   if (!isGroceryQuery(query)) return products;
-  const dominant = dominantSegment(products, significantTokens(query));
+  const tokens = significantTokens(query);
+  const dominant = dominantSegment(products, tokens);
+  const family = dominantSegment(products, tokens, true);
   const marked = products.map((product) => {
     const categoryMiss =
       dominant != null && categoryPaths(product).length > 0 && !sharesSegment(product, dominant);
+    const inFamily = (family != null && sharesSegment(product, family)) || categoryLedByQuery(product, query);
     const stray =
       offCategory(query, product) ||
       offDepartment(query, product, dominant) ||
-      nameMissesQuery(product, query) ||
-      (categoryMiss && !headMatchesQuery(product, query));
+      (nameMissesQuery(product, query) && !inFamily) ||
+      (categoryMiss && !headMatchesQuery(product, query) && !inFamily);
     if (!stray) return product;
     const alerts = [...(product.alerts ?? [])];
     const note = "No está relacionado con la búsqueda. Queda al final y no entra en el rango de precios.";
@@ -522,10 +565,14 @@ function leafCategory(product: Product): string {
   return leaf;
 }
 
-/** Misma unidad, mismo tipo (nombre + categoría) y un tamaño del mismo orden. */
+/**
+ * Misma unidad, mismo tipo (nombre + categoría) y un tamaño del mismo orden.
+ * Base 4: 500 g queda junto a 1 kg (no arma un grupo de tres que se juzga solo).
+ * 250 g sigue en otra banda, así el impalpable no mueve la mediana del kilo.
+ */
 function unitGroupKey(product: Product): string {
   const unit = product.unit!;
-  const band = unit.amount > 0 ? String(Math.round(Math.log(unit.amount) / Math.log(2))) : "0";
+  const band = unit.amount > 0 ? String(Math.round(Math.log(unit.amount) / Math.log(4))) : "0";
   return [unit.unit, productHead(product) || "", leafCategory(product), band].join("|");
 }
 
@@ -568,7 +615,7 @@ export function markUnitPriceOutliers(products: Product[], query?: string): Prod
       if (!farFromMedian(value, mid) || keepsPrimary(product, group, query)) continue;
       notes.set(
         product,
-        `Outlier: el precio por ${product.unit!.unit} (${round2(value)}) se aleja de la mediana de su tipo (${round2(mid)}), más de 3 veces o menos de un tercio.`,
+        `Outlier: el precio por ${product.unit!.unit} (${round2(value)}) se aleja de la mediana de su tipo (${round2(mid)}), 3 veces o más, o un tercio o menos.`,
       );
     }
   }

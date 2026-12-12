@@ -142,10 +142,10 @@ function roundAmount(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-/** Más de 3 veces la mediana, o menos de un tercio. */
+/** 3 veces la mediana o más, o un tercio o menos. Adentro de esa banda no se marca. */
 export function farFromMedian(value: number, mid: number): boolean {
   if (!(mid > 0) || !(value > 0)) return false;
-  return value > mid * 3 || value * 3 < mid;
+  return value >= mid * 3 || value * 3 <= mid;
 }
 
 export interface PackSize {
@@ -279,15 +279,29 @@ function followedByUnit(source: string, end: number): boolean {
 }
 
 /**
+ * La x está pegada a una palabra ("Px4", "Fx2"): es parte del nombre, no un pack.
+ * Si esa letra cierra una unidad pegada a un número ("473mlx6", "2lx6"), sí multiplica.
+ */
+function multiplierStuckToWord(source: string, xAt: number): boolean {
+  if (xAt <= 0) return false;
+  if (!/[a-z]/.test(source[xAt - 1] || "")) return false;
+  return !new RegExp(String.raw`\d\s*(?:${UNIT_ALT})$`, "i").test(source.slice(0, xAt));
+}
+
+/**
  * "x6" o "x 6" al lado de otro tamaño. "x 5 lts" no cuenta: el 5 es el
  * tamaño, no un multiplicador de esos litros. "x 6 un" tampoco: son
  * unidades adentro del paquete, no envases que se multiplican.
+ * "Px4" tampoco: la x pegada a una letra que no es una unidad no multiplica,
+ * y el tamaño que el nombre sí declara ("1kg") queda como está.
  */
 function packMultiplier(source: string): number | undefined {
   const marker = new RegExp(String.raw`(?:pack\s+)?[x×]\s*(\d+)\b`, "gi");
   let count: number | undefined;
   for (const hit of source.matchAll(marker)) {
     if (hit.index == null) continue;
+    const xAt = hit.index + hit[0].search(/[x×]/i);
+    if (xAt < 0 || multiplierStuckToWord(source, xAt)) continue;
     const end = hit.index + hit[0].length;
     if (followedByUnit(source, end)) continue;
     if (pieceAfter(source, end)) continue;
@@ -300,11 +314,15 @@ function packMultiplier(source: string): number | undefined {
 /**
  * "<tamaño> pack x N" ya es el total del paquete.
  * "357 g pack x 3 u de 119 g" queda en 357 g: lo que sigue ("de 119 g") es cada unidad.
+ * Un punto después de la unidad ("357g.", "357 gr.", "357 Grs.") no corta la regla.
  * Distinto de "pack 6 x 210 g", donde el número va antes del tamaño y sí se multiplica.
  */
 function packTotal(source: string): PackSize | null {
   const match = source.match(
-    new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s+(?:paquete|packs?)\s*[x×]\s*\d+\b`, "i"),
+    new RegExp(
+      String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\s*[:.]?\s*(?:paquete|packs?)\s*[x×]\s*\d+\b`,
+      "i",
+    ),
   );
   if (!match) return null;
   return toBase(parseNumber(match[1]), match[2]);
@@ -330,10 +348,12 @@ export function isPlaceholderMeasure(amount: number, unit: BaseUnit, name: strin
 /**
  * Regla de packs, en un solo lugar:
  * - "<tamaño> pack x N" (o paquete) es el total (357 g pack x 3 = 357 g). Un "de 119 g" posterior es la unidad.
+ *   El punto después de la unidad no corta la regla ("357g. pack x 3" sigue siendo 357 g).
  * - "<volumen> x N" y "<volumen> x Nu" multiplican (710 ml x 4u = 2,84 l).
  * - "<peso> x N unidades", con la palabra dicha, es el peso del paquete (210 g x 6 un = 210 g).
  * - "N x <tamaño>" y "<tamaño>xN" sin la palabra pack multiplican (6 x 473 ml, 354 g x 3, 473mlx6).
  * - "x N <unidad>" es el tamaño, no un segundo factor ("x 5 lts" = 5 l, no 25 l).
+ * - Una xN pegada a una palabra que no es unidad ("Px4", "Fx2") no es un pack: manda el tamaño declarado ("1kg").
  */
 export function parsePackSize(text: string): PackSize | null {
   const source = text
