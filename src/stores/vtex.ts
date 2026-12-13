@@ -1,3 +1,11 @@
+import {
+  coverageTableEnabled,
+  decideCoverage,
+  emptyShelfWarning,
+  gapFor,
+  loadCoverageFile,
+  usableShelf,
+} from "../core/coverage.js";
 import { StoreRequestError, httpClient } from "../core/http.js";
 import { fromCents, normalizePostal, parseMoney, priceSpan, publishPrice, round2 } from "../core/money.js";
 import { nameSizeFields } from "../core/name-size.js";
@@ -303,7 +311,47 @@ export class VtexStore implements StoreAdapter {
   }
 
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
-    const postalCode = normalizePostal(ctx.postalCode);
+    const requested = normalizePostal(ctx.postalCode);
+    const primary = await this.searchPostal(query, ctx, requested);
+    const gaps = loadCoverageFile().gaps;
+    const tableEnabled = coverageTableEnabled();
+    const decision = decideCoverage({
+      chain: this.id,
+      postalCode: requested,
+      usable: usableShelf(primary.products),
+      override: ctx.fallbackPostalCodes,
+      tableEnabled,
+      gaps,
+    });
+    if (decision) {
+      for (const postalCode of decision.fallbacks) {
+        const next = await this.searchPostal(query, ctx, postalCode);
+        if (!usableShelf(next.products)) continue;
+        const reason = `${decision.reason} Precios publicados con el CP ${postalCode}.`;
+        return {
+          ...next,
+          postalCodeRequested: requested,
+          locationWarning: reason,
+          coverage: { requestedPostalCode: requested, usedPostalCode: postalCode, reason },
+          note: [next.note, reason].filter(Boolean).join(" "),
+        };
+      }
+      const reason = `${decision.reason} Ningún CP de respaldo (${decision.fallbacks.join(", ")}) devolvió un producto disponible con precio.`;
+      return { ...primary, postalCodeRequested: requested, locationWarning: reason, note: [primary.note, reason].filter(Boolean).join(" ") };
+    }
+    const gap = tableEnabled ? gapFor(this.id, requested, gaps) : undefined;
+    if (!usableShelf(primary.products)) {
+      const reason = gap ? `${gap.reason} No se cambió el CP ${requested}.` : emptyShelfWarning(requested);
+      return { ...primary, locationWarning: reason, note: [primary.note, reason].filter(Boolean).join(" ") };
+    }
+    if (gap) {
+      const reason = `${gap.reason} No se cambió el CP ${requested}.`;
+      return { ...primary, locationWarning: reason, note: [primary.note, reason].filter(Boolean).join(" ") };
+    }
+    return primary;
+  }
+
+  private async searchPostal(query: string, ctx: StoreContext, postalCode: string): Promise<SearchResult> {
     const limit = clampLimit(ctx.limit);
     const segment = await this.segment(postalCode);
     const products = await this.searchBoth(query, limit, ctx.sort, segment, ctx.sellerId, true);

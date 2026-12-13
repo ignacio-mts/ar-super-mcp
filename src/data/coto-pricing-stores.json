@@ -1,0 +1,59 @@
+{
+  "checkedOn": "2026-12-13",
+  "source": "https://www.coto.com.ar/sucursales/ y las filas price[].store de la búsqueda pública de Constructor.io",
+  "onlineDefault": {
+    "id": "200",
+    "name": "Coto Digital",
+    "inOnlineCatalog": true,
+    "note": "Default del catálogo online. No figura como sucursal física en /sucursales. El 2026-12-13 sí tenía fila de precio para arroz, Skip, Cif, leche y yerba."
+  },
+  "stores": [
+    {
+      "id": "208",
+      "name": "MERLO",
+      "address": "Av. Juan Domingo Perón 24080",
+      "zone": "ZONA OESTE",
+      "inOnlineCatalog": false,
+      "note": "Sucursal física de Merlo. El 2026-12-13 Constructor no traía una fila de precio ni disponibilidad para 208 en arroz, Skip, Cif, leche y yerba. Pedir store_id 208 deja el precio en null."
+    },
+    {
+      "id": "129",
+      "name": "CIUDADELA",
+      "address": "Comesaña 4056",
+      "zone": "ZONA OESTE",
+      "inOnlineCatalog": true,
+      "note": "El código 129 aparece en price[].store del catálogo online."
+    },
+    {
+      "id": "131",
+      "name": "JOSE C. PAZ",
+      "address": "Hipolito Yrigoyen 1826",
+      "zone": "ZONA OESTE",
+      "inOnlineCatalog": true,
+      "note": "El código 131 aparece en price[].store del catálogo online."
+    },
+    {
+      "id": "215",
+      "name": "CENTRO COMERCIAL MORON",
+      "address": "Gral. Juan Jose Valle 51",
+      "zone": "ZONA OESTE",
+      "inOnlineCatalog": true,
+      "note": "El código 215 aparece en price[].store del catálogo online."
+    },
+    {
+      "id": "219",
+      "name": "MORENO",
+      "address": "Av. Victorica 660",
+      "zone": "ZONA OESTE",
+      "inOnlineCatalog": true,
+      "note": "El código 219 aparece en price[].store del catálogo online."
+    }
+  ],
+  "postalHints": [
+    {
+      "postalCodes": ["1718", "1722"],
+      "branchId": "208",
+      "note": "1718 es San Antonio de Padua y 1722 es Merlo / Parque San Martín. La sucursal física de esa zona es 208 y no publica precio en Constructor."
+    }
+  ]
+}

@@ -17,13 +17,16 @@ export function allStores(): StoreAdapter[] {
       baseUrl: "https://www.masonline.com.ar",
       limitations:
         "ChangoMás / ex Walmart Argentina vende online en masonline.com.ar (Más Online). changomas.com.ar no es el checkout. " +
+        "El almacén no llega a los CP 1722, 1723 y 1724 (simulación cannotBeDelivered el 2026-12-13); la búsqueda reintenta 1718 y después 1714 y lo avisa. " +
         VTEX_NOTE,
     }),
     createVtexStore({
       id: "carrefour",
       name: "Carrefour",
       baseUrl: "https://www.carrefour.com.ar",
-      limitations: VTEX_NOTE + " Las promos de Tarjeta Carrefour llegan como teaser y no bajan el precio de góndola.",
+      limitations:
+        VTEX_NOTE +
+        " Las promos de Tarjeta Carrefour llegan como teaser y no bajan el precio de góndola. El almacén no llega a los CP 1722, 1716, 1723, 1724 y 1748 (simulación cannotBeDelivered el 2026-12-13); la búsqueda reintenta 1718 y después 1714 y lo avisa.",
     }),
     createVtexStore({
       id: "jumbo",
@@ -88,5 +91,20 @@ export const SKIPPED_CHAINS: Array<{ name: string; reason: string }> = [
   {
     name: "Farmacity",
     reason: "El catálogo VTEX responde, pero es farmacia y perfumería, no un supermercado de alimentos.",
+  },
+  {
+    name: "Makro",
+    reason:
+      "Revisado el 2026-12-13: makro.com.ar es un WordPress de sucursales. No hay API pública de catálogo (el path VTEX responde 404). Sin precio de góndola para comparar.",
+  },
+  {
+    name: "Maxiconsumo",
+    reason:
+      "Revisado el 2026-12-13: la tienda es Magento. /search/ajax/suggest/ devuelve títulos y cantidades, no precios. La búsqueda es HTML del tema. No hay un JSON de góndola estable y sin credenciales.",
+  },
+  {
+    name: "Diarco",
+    reason:
+      "Revisado el 2026-12-13: wp-json/wc/store/products responde, pero el precio viene en 0 y la moneda en USD. La ficha es por sucursal (por ejemplo Coinco) y no es un precio de góndola de CABA/AMBA.",
   },
 ];

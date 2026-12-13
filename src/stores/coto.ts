@@ -1,8 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  cotoFallbackWarning,
+  cotoMissingStoreWarning,
+  cotoPostalNote,
+  cotoStoreFallbacksFromEnv,
+  loadCotoPricing,
+  padCotoStore,
+} from "../core/coto-location.js";
 import { httpClient } from "../core/http.js";
-import { priceSpan, publishPrice, round2 } from "../core/money.js";
+import { normalizePostal, priceSpan, publishPrice, round2 } from "../core/money.js";
 import { nameSizeFields } from "../core/name-size.js";
 import { promosFromCoto } from "../core/promos.js";
 import type { LocationOption, PriceSource, Product, SearchResult, SiteRaw, StoreAdapter, StoreContext } from "../core/types.js";
@@ -151,18 +159,47 @@ export class CotoStore implements StoreAdapter {
   readonly loginRequiredToBuildCart = false;
   readonly loginRequiredToPay = true;
   readonly limitations =
-    "El catálogo sale de la búsqueda pública de Constructor.io que usa el sitio. El precio es el listPrice de la sucursal pedida: si esa sucursal no está en el payload, el precio queda null. El carrito de Coto pide login: este servidor arma un carrito local y devuelve el link de cada producto. La sucursal de precios por defecto es 200.";
+    "El catálogo sale de la búsqueda pública de Constructor.io que usa el sitio. El precio es el listPrice de la sucursal pedida: si esa sucursal no está en el payload, el precio queda null. La sucursal física de Merlo es 208 y el 2026-12-13 no estaba en ese catálogo; el default online es 200. El carrito de Coto pide login: este servidor arma un carrito local y devuelve el link de cada producto.";
 
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
-    const storeId = padStore(ctx.storeId);
+    const requested = padStore(ctx.storeId);
     const limit = clamp(ctx.limit);
     const page = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(query)}`);
     page.searchParams.set("key", CONSTRUCTOR_KEY);
     page.searchParams.set("num_results_per_page", String(limit));
     const hits = await constructorGet(page);
-    let products = hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null);
-    if (ctx.sort === "price_asc") products = [...products].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
-    if (ctx.sort === "price_desc") products = [...products].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
+    const ranked = (products: Product[]) => {
+      if (ctx.sort === "price_asc") return [...products].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
+      if (ctx.sort === "price_desc") return [...products].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
+      return products;
+    };
+    let storeId = requested;
+    let products = ranked(hits.map((hit) => mapCotoHit(hit, storeId)).filter((product): product is Product => product != null));
+    let locationWarning: string | undefined;
+    let coverage: SearchResult["coverage"];
+    if (!cotoHasShelf(products)) {
+      const fallbacks = [...(ctx.fallbackStoreIds ?? cotoStoreFallbacksFromEnv())];
+      for (const candidate of fallbacks) {
+        const nextId = padStore(candidate);
+        if (nextId === requested) continue;
+        const retry = ranked(hits.map((hit) => mapCotoHit(hit, nextId)).filter((product): product is Product => product != null));
+        if (!cotoHasShelf(retry)) continue;
+        products = retry;
+        storeId = nextId;
+        locationWarning = cotoFallbackWarning(requested, nextId);
+        coverage = { requestedStoreId: requested, usedStoreId: nextId, reason: locationWarning };
+        break;
+      }
+      if (!coverage) locationWarning = cotoMissingStoreWarning(requested);
+    }
+    const hint = cotoPostalNote(ctx.postalCode, storeId);
+    const note = [
+      `Precios de la sucursal ${storeId}, copiados del listPrice de esa sucursal. El carrito online de Coto no se puede llenar sin login.`,
+      hint,
+      locationWarning,
+    ]
+      .filter(Boolean)
+      .join(" ");
     return {
       store: this.id,
       storeName: this.name,
@@ -170,7 +207,10 @@ export class CotoStore implements StoreAdapter {
       products,
       priceRange: priceSpan(products.map((product) => product.price)),
       pricingStoreId: storeId,
-      note: `Precios de la sucursal ${storeId}, copiados del listPrice de esa sucursal. El carrito online de Coto no se puede llenar sin login.`,
+      ...(ctx.postalCode ? { postalCode: normalizePostal(ctx.postalCode) } : {}),
+      ...(locationWarning ? { locationWarning } : {}),
+      ...(coverage ? { coverage } : {}),
+      note,
     };
   }
 
@@ -205,6 +245,7 @@ export class CotoStore implements StoreAdapter {
 
   async listLocations(ctx: StoreContext): Promise<LocationOption[]> {
     const storeId = padStore(ctx.storeId);
+    const file = loadCotoPricing();
     const branches = loadBranches().map((branch) => ({
       id: slug(branch.name),
       name: branch.name,
@@ -213,13 +254,29 @@ export class CotoStore implements StoreAdapter {
       city: branch.city,
       note: "Directorio público del sitio. No es el código numérico de precios.",
     }));
+    const known = [file.onlineDefault, ...file.stores].map((store) => ({
+      id: padCotoStore(store.id),
+      name: store.name,
+      kind: "pricing_store" as const,
+      address: store.address,
+      note: store.inOnlineCatalog
+        ? store.note || "Código que aparece en el catálogo online."
+        : store.note || "Sucursal física sin fila de precio en el catálogo online.",
+    }));
+    const priced = [file.onlineDefault, ...file.stores].find((store) => padCotoStore(store.id) === storeId);
+    const activeNote =
+      priced && !priced.inOnlineCatalog
+        ? priced.note || cotoMissingStoreWarning(storeId)
+        : cotoPostalNote(ctx.postalCode, storeId) ||
+          "Código que usa el catálogo para el precio. 200 es el default de Coto Digital. Pasalo en store_id.";
     return [
       {
         id: storeId,
         name: `Sucursal de precios ${storeId}`,
         kind: "pricing_store",
-        note: "Código que usa el catálogo para el precio. 200 es el default de Coto Digital. Pasalo en store_id.",
+        note: activeNote,
       },
+      ...known.filter((store) => store.id !== storeId),
       ...branches,
     ];
   }
@@ -232,6 +289,10 @@ function slug(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+function cotoHasShelf(products: Product[]): boolean {
+  return products.some((product) => product.price != null && product.price > 0);
 }
 
 function clamp(limit: number | undefined): number {

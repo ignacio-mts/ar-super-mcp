@@ -1,0 +1,54 @@
+{
+  "checkedOn": "2026-12-13",
+  "method": "POST /api/checkout/pub/orderForms/simulation con un SKU de almacén disponible en el CP 1714. cannotBeDelivered significa que el sitio rechazó el envío a ese CP. El orden de respaldo es 1718 (San Antonio de Padua, Merlo) y después 1714 (Ituzaingó): los dos aceptaron ese SKU.",
+  "gaps": [
+    {
+      "chain": "changomas",
+      "postalCode": "1722",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "ChangoMás no envía el almacén al CP 1722 (simulación cannotBeDelivered el 2026-12-13). La búsqueda en ese CP puede igual devolver otros rubros con precio."
+    },
+    {
+      "chain": "changomas",
+      "postalCode": "1723",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "ChangoMás no envía el almacén al CP 1723 (simulación cannotBeDelivered el 2026-12-13)."
+    },
+    {
+      "chain": "changomas",
+      "postalCode": "1724",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "ChangoMás no envía el almacén al CP 1724 (simulación cannotBeDelivered el 2026-12-13)."
+    },
+    {
+      "chain": "carrefour",
+      "postalCode": "1722",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "Carrefour no envía el almacén al CP 1722 (simulación cannotBeDelivered el 2026-12-13). El catálogo puede responder ítems con precio de lista y stock 0."
+    },
+    {
+      "chain": "carrefour",
+      "postalCode": "1716",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "Carrefour no envía el almacén al CP 1716 (simulación cannotBeDelivered el 2026-12-13)."
+    },
+    {
+      "chain": "carrefour",
+      "postalCode": "1723",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "Carrefour no envía el almacén al CP 1723 (simulación cannotBeDelivered el 2026-12-13)."
+    },
+    {
+      "chain": "carrefour",
+      "postalCode": "1724",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "Carrefour no envía el almacén al CP 1724 (simulación cannotBeDelivered el 2026-12-13)."
+    },
+    {
+      "chain": "carrefour",
+      "postalCode": "1748",
+      "fallbackPostalCodes": ["1718", "1714"],
+      "reason": "Carrefour no envía el almacén al CP 1748 (simulación cannotBeDelivered el 2026-12-13)."
+    }
+  ]
+}

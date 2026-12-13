@@ -126,10 +126,24 @@ export interface SearchResult {
   total?: number;
   products: Product[];
   postalCode?: string;
+  /** CP que se pidió, cuando los precios salieron de otro. */
+  postalCodeRequested?: string;
   pricingStoreId?: string;
   note?: string;
+  /** El sitio respondió, pero esta zona no tiene góndola o el CP de respaldo cambió el origen del precio. */
+  locationWarning?: string;
+  /** De dónde salió el precio cuando no es el CP o la sucursal pedidos. */
+  coverage?: CoverageNote;
   /** Mínimo y máximo de los `price` publicados en este resultado. null si no hay ninguno. */
   priceRange?: SetPriceRange | null;
+}
+
+export interface CoverageNote {
+  requestedPostalCode?: string;
+  usedPostalCode?: string;
+  requestedStoreId?: string;
+  usedStoreId?: string;
+  reason: string;
 }
 
 export interface LocationOption {
@@ -149,6 +163,13 @@ export interface StoreContext {
   sellerId?: string;
   limit?: number;
   sort?: SortOrder;
+  /**
+   * undefined: usar la tabla de cobertura. []: no reintentar.
+   * Una lista reemplaza la tabla para esta búsqueda.
+   */
+  fallbackPostalCodes?: string[];
+  /** Coto: sucursales a probar si la pedida no tiene fila de precio. */
+  fallbackStoreIds?: string[];
 }
 
 export interface CartItem {
