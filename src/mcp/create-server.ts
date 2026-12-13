@@ -549,7 +549,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     {
       title: "Plan de una lista",
       description:
-        "Busca cada ítem en las siete cadenas y arma planes: una sola cadena, o repartido. Una línea entra si cada palabra de la búsqueda está en el nombre. Entre envases de la misma unidad elige el menor precio derivado (price / tamaño del nombre) y lo marca same_product_different_size. La cantidad no se convierte. payment_promos aplica mínimos y topes por compra de cada cadena. No paga ni arma el carrito. Revisá matchType: no es un dato del sitio.",
+        "Busca cada ítem en las siete cadenas y arma planes: una sola cadena, o repartido. Una línea entra si cada palabra de la búsqueda está en el nombre. Si la búsqueda trae un tamaño, elige el más barato de ese tamaño. Otro envase más barato por unidad queda en alternatives (savingPerUnit) y no entra en el total. Si ese tamaño no está, elige el más cercano y lo marca same_product_different_size. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. payment_promos aplica mínimos y topes por compra de cada cadena. No paga ni arma el carrito. Revisá matchType: no es un dato del sitio.",
       inputSchema: {
         items: z
           .array(

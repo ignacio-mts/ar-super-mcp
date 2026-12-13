@@ -48,7 +48,11 @@ Entra una oferta si el sitio mandó `brand` y el nombre tiene un tamaño (`sizeF
 
 `optimize_list` busca cada ítem y devuelve un plan por cadena y uno repartido.
 
-Una línea entra si cada palabra de la búsqueda de 3 letras o más está en el nombre. "arroz largo fino" no elige un lavarropas. `crema` también acepta `cremoso`: se compara el tallo después de sacar `-oso`/`-osa`/`-ado`/`-ada` o una vocal final. No es un diccionario de productos. Si hay envases de la misma unidad, gana el menor `derivedUnitPrice`. Si el tamaño no es el de la búsqueda, `matchType` es `same_product_different_size` y `confidence` es 0.7. Si coincide, `query_tokens` y 0.9. Si no había tamaño comparable, `query_tokens` y 0.6.
+Una línea entra si cada palabra de la búsqueda de 3 letras o más está en el nombre. "arroz largo fino" no elige un lavarropas. `crema` también acepta `cremoso`: se compara el tallo después de sacar `-oso`/`-osa`/`-ado`/`-ada` o una vocal final. No es un diccionario de productos.
+
+Si el nombre de la búsqueda trae un tamaño, la línea es el más barato de góndola de ese tamaño. Otro envase de la misma unidad que salga menos por kilo o por litro no reemplaza esa línea: queda en `alternatives`, con `savingPerUnit` (pesos de menos por unidad, calculado con `derivedUnitPrice`) y el `shelfTotal` de comprarlo en la cantidad pedida. Esas alternativas no se suman al plan. Si el tamaño pedido no está, se elige la cantidad más cercana de la misma unidad, `matchType` es `same_product_different_size` y `confidence` es 0.7. Si coincide, `query_tokens` y 0.9. Si no había tamaño comparable, `query_tokens` y 0.6.
+
+`recommended` prefiere un plan completo que mantiene los tamaños pedidos. Uno que cambia de envase queda en la lista, pero no se recomienda mientras haya otro completo sin ese cambio.
 
 La cantidad es la que se pidió. Un envase de 1 l con cantidad 1 no se convierte en el equivalente de 500 ml.
 
