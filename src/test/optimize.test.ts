@@ -33,7 +33,7 @@ function result(store: string, products: Product[]): SearchResult {
 }
 
 describe("plan de la lista", () => {
-  it("elige por precio de unidad, descarta el lavarropas y compara una cadena contra el reparto", () => {
+  it("mantiene el tamaño pedido, descarta el lavarropas y deja el otro envase como alternativa", () => {
     const rules = parsePaymentPromos([
       {
         id: "half",
@@ -85,13 +85,21 @@ describe("plan de la lista", () => {
     const dia = report.plans.find((plan) => plan.id === "single:dia");
     const split = report.plans.find((plan) => plan.id === "split");
     assert.equal(dia?.lines.find((line) => line.query.startsWith("arroz"))?.product.name.includes("Lavarropas"), false);
-    assert.equal(carrefour?.lines.find((line) => line.query.startsWith("Skip"))?.matchType, "same_product_different_size");
+    const carrefourSkip = carrefour?.lines.find((line) => line.query.startsWith("Skip"));
+    assert.equal(carrefourSkip?.matchType, "same_product_different_size");
+    assert.equal(carrefourSkip?.product.name.includes("1 l"), true);
     assert.equal(carrefour?.shelfTotal, 10200);
     assert.equal(carrefour?.bestNetTotal, 5100);
+    const diaSkip = dia?.lines.find((line) => line.query.startsWith("Skip"));
+    assert.equal(diaSkip?.matchType, "query_tokens");
+    assert.equal(diaSkip?.product.name.includes("500 ml"), true);
+    assert.equal(diaSkip?.alternatives?.[0]?.store, "carrefour");
+    assert.equal(diaSkip?.alternatives?.[0]?.savingPerUnit, 10000);
+    assert.equal(dia?.shelfTotal, 11000);
     assert.equal(dia?.bestNetTotal, 11000);
-    assert.equal(split?.lines.map((line) => line.store).sort().join(","), "carrefour,dia");
-    assert.equal(split?.bestNetTotal, 6000);
-    assert.equal(report.plans.find((plan) => plan.recommended)?.id, "single:carrefour");
+    assert.equal(split?.lines.every((line) => line.store === "dia"), true);
+    assert.equal(split?.shelfTotal, 11000);
+    assert.equal(report.plans.find((plan) => plan.recommended)?.id, "single:dia");
   });
 
   it("el mínimo no suma tickets de cadenas distintas", () => {
@@ -172,5 +180,58 @@ describe("plan de la lista", () => {
       new Date("2026-12-16T15:00:00.000Z"),
     );
     assert.equal(lettuce.plans.length, 0);
+  });
+
+  it("elige el 500 ml y publica el 800 ml solo como ahorro por litro", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "Skip concentrado 500 ml",
+          quantity: 2,
+          results: [
+            result("coto", [
+              product({ store: "coto", name: "Jabón líquido Skip concentrado 500 ml", price: 9000, sizeFromName: size(0.5, "l") }),
+              product({ store: "coto", name: "Jabón líquido Skip concentrado 800 ml", price: 11286.99, sizeFromName: size(0.8, "l") }),
+              product({ store: "coto", name: "Jabón líquido Skip concentrado 1.5 l", price: 30000, sizeFromName: size(1.5, "l") }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    const line = report.plans[0]?.lines[0];
+    assert.equal(line?.product.name.includes("500 ml"), true);
+    assert.equal(line?.matchType, "query_tokens");
+    assert.equal(line?.shelfTotal, 18000);
+    assert.equal(line?.alternatives?.length, 1);
+    assert.equal(line?.alternatives?.[0]?.product.name.includes("800 ml"), true);
+    assert.equal(line?.alternatives?.[0]?.savingPerUnit, 3891.26);
+    assert.equal(line?.alternatives?.[0]?.shelfTotal, 22573.98);
+    assert.equal(report.plans[0]?.shelfTotal, 18000);
+  });
+
+  it("si no está el tamaño pedido, elige el más cercano y no el más barato por unidad", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "Skip concentrado 500 ml",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({ store: "coto", name: "Jabón líquido Skip concentrado 800 ml", price: 12000, sizeFromName: size(0.8, "l") }),
+              product({ store: "coto", name: "Jabón líquido Skip concentrado 3 l", price: 15000, sizeFromName: size(3, "l") }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    const line = report.plans[0]?.lines[0];
+    assert.equal(line?.matchType, "same_product_different_size");
+    assert.equal(line?.product.name.includes("800 ml"), true);
+    assert.equal(line?.alternatives?.[0]?.product.name.includes("3 l"), true);
+    assert.ok((line?.alternatives?.[0]?.savingPerUnit ?? 0) > 0);
   });
 });

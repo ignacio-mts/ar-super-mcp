@@ -6,6 +6,16 @@ import type { Product, SearchResult } from "./types.js";
 
 export type PlanMatchType = "query_tokens" | "same_product_different_size";
 
+/** Otro envase, de la misma unidad, más barato por unidad que la línea elegida. No entra en el total. */
+export interface SizeAlternative {
+  store: string;
+  product: Product;
+  /** Pesos de menos por unidad frente a la línea elegida. Sale de derivedUnitPrice, no del sitio. */
+  savingPerUnit: number;
+  unit: string;
+  shelfTotal: number;
+}
+
 export interface PickedLine {
   query: string;
   quantity: number;
@@ -15,6 +25,8 @@ export interface PickedLine {
   confidence: number;
   shelfTotal: number;
   product: Product;
+  /** Otros tamaños más baratos por unidad. Vacío si no hay. No se suman al plan. */
+  alternatives?: SizeAlternative[];
 }
 
 export interface StorePlan {
@@ -41,6 +53,11 @@ export interface OptimizeReport {
   note: string;
   items: number;
   plans: StorePlan[];
+}
+
+interface Offer {
+  store: string;
+  product: Product;
 }
 
 interface Candidate {
@@ -81,39 +98,88 @@ export function passesQueryTokens(query: string, name: string): boolean {
   return need.every((token) => tokenHits(token, have));
 }
 
-export function pickProduct(query: string, products: Array<{ store: string; product: Product }>): Candidate | null {
+function byShelf(left: Offer, right: Offer): number {
+  const priceDelta = (left.product.price ?? 0) - (right.product.price ?? 0);
+  if (priceDelta !== 0) return priceDelta;
+  return left.product.name.localeCompare(right.product.name) || left.store.localeCompare(right.store);
+}
+
+function unitPrice(product: Product): number | undefined {
+  const value = product.derivedUnitPrice?.pricePerUnit;
+  return value != null && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * Elige el envase del tamaño pedido (el más barato de góndola).
+ * Si ese tamaño no está, elige la cantidad más cercana de la misma unidad, también por góndola.
+ * No gana un envase más grande solo porque salga menos por litro o por kilo.
+ */
+export function pickProduct(query: string, products: Offer[]): Candidate | null {
   const matches = products.filter(
     (entry) => entry.product.available && entry.product.price != null && entry.product.price > 0 && passesQueryTokens(query, entry.product.name),
   );
   if (!matches.length) return null;
   const wanted = parseNameSize(query);
   const sameUnit = wanted
-    ? matches.filter((entry) => entry.product.sizeFromName?.unit === wanted.unit && entry.product.derivedUnitPrice)
+    ? matches.filter((entry) => entry.product.sizeFromName?.unit === wanted.unit && entry.product.sizeFromName.amount > 0 && unitPrice(entry.product) != null)
     : [];
-  const pool = sameUnit.length ? sameUnit : matches;
-  const compareUnit = sameUnit.length > 0;
-  const ranked = [...pool].sort((left, right) => {
-    if (compareUnit) {
-      const unitDelta =
-        (left.product.derivedUnitPrice?.pricePerUnit ?? Number.POSITIVE_INFINITY) -
-        (right.product.derivedUnitPrice?.pricePerUnit ?? Number.POSITIVE_INFINITY);
-      if (unitDelta !== 0) return unitDelta;
-    }
-    const priceDelta = (left.product.price ?? 0) - (right.product.price ?? 0);
-    if (priceDelta !== 0) return priceDelta;
-    return left.product.name.localeCompare(right.product.name) || left.store.localeCompare(right.store);
-  });
-  const chosen = ranked[0];
-  const size = chosen.product.sizeFromName;
-  const differs =
-    Boolean(wanted && size && wanted.unit === size.unit && !sameAmount(wanted.amount, size.amount));
-  const confidence = differs ? 0.7 : compareUnit ? 0.9 : 0.6;
+  const exact = wanted ? sameUnit.filter((entry) => sameAmount(wanted.amount, entry.product.sizeFromName?.amount ?? Number.NaN)) : [];
+  let pool = matches;
+  let differs = false;
+  if (exact.length) {
+    pool = exact;
+  } else if (wanted && sameUnit.length) {
+    const nearest = Math.min(...sameUnit.map((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount)));
+    pool = sameUnit.filter((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount) <= nearest + 1e-9);
+    differs = true;
+  }
+  const chosen = [...pool].sort(byShelf)[0];
+  const sized = Boolean(wanted && (exact.length || sameUnit.length));
   return {
     product: chosen.product,
     store: chosen.store,
     matchType: differs ? "same_product_different_size" : "query_tokens",
-    confidence,
+    confidence: differs ? 0.7 : sized ? 0.9 : 0.6,
   };
+}
+
+function listAlternatives(chosen: Candidate, offers: Offer[], query: string, quantity: number): SizeAlternative[] {
+  const wanted = parseNameSize(query);
+  const chosenUnit = unitPrice(chosen.product);
+  const chosenSize = chosen.product.sizeFromName;
+  if (!wanted || chosenUnit == null || !chosenSize || chosenSize.unit !== wanted.unit) return [];
+  const bestBySize = new Map<string, Offer>();
+  for (const offer of offers) {
+    const size = offer.product.sizeFromName;
+    const perUnit = unitPrice(offer.product);
+    if (!size || size.unit !== wanted.unit || perUnit == null) continue;
+    if (!(offer.product.available && offer.product.price != null && offer.product.price > 0)) continue;
+    if (!passesQueryTokens(query, offer.product.name)) continue;
+    if (sameAmount(size.amount, chosenSize.amount)) continue;
+    if (perUnit >= chosenUnit) continue;
+    const key = `${offer.store}:${size.amount}`;
+    const current = bestBySize.get(key);
+    if (!current || byShelf(offer, current) < 0) bestBySize.set(key, offer);
+  }
+  return [...bestBySize.values()]
+    .map((offer) => {
+      const perUnit = unitPrice(offer.product) ?? chosenUnit;
+      return {
+        store: offer.store,
+        product: offer.product,
+        savingPerUnit: round2(chosenUnit - perUnit),
+        unit: chosenSize.unit,
+        shelfTotal: round2((offer.product.price ?? 0) * quantity),
+      };
+    })
+    .filter((alternative) => alternative.savingPerUnit > 0)
+    .sort(
+      (left, right) =>
+        right.savingPerUnit - left.savingPerUnit ||
+        left.shelfTotal - right.shelfTotal ||
+        left.product.name.localeCompare(right.product.name) ||
+        left.store.localeCompare(right.store),
+    );
 }
 
 function sameAmount(left: number, right: number): boolean {
@@ -121,8 +187,9 @@ function sameAmount(left: number, right: number): boolean {
   return Math.abs(left - right) / scale <= 0.02;
 }
 
-function toLine(query: string, quantity: number, candidate: Candidate): PickedLine {
+function toLine(query: string, quantity: number, candidate: Candidate, offers: Offer[]): PickedLine {
   const price = candidate.product.price ?? 0;
+  const alternatives = listAlternatives(candidate, offers, query, quantity);
   return {
     query,
     quantity,
@@ -131,6 +198,7 @@ function toLine(query: string, quantity: number, candidate: Candidate): PickedLi
     confidence: candidate.confidence,
     shelfTotal: round2(price * quantity),
     product: candidate.product,
+    ...(alternatives.length ? { alternatives } : {}),
   };
 }
 
@@ -176,18 +244,10 @@ function buildPlan(
   };
 }
 
-function byCost(left: Candidate, right: Candidate): number {
-  const lu = left.product.derivedUnitPrice?.pricePerUnit;
-  const ru = right.product.derivedUnitPrice?.pricePerUnit;
-  const sameUnit = left.product.derivedUnitPrice?.unit && left.product.derivedUnitPrice.unit === right.product.derivedUnitPrice?.unit;
-  if (sameUnit && lu != null && ru != null && lu !== ru) return lu - ru;
-  return (left.product.price ?? 0) - (right.product.price ?? 0) || left.store.localeCompare(right.store);
-}
-
 /**
  * Arma planes de una sola cadena y uno repartido.
- * La cantidad es la que pidió quien llama: si elige un envase más grande, no se convierte a la misma cantidad de producto.
- * Las promos se calculan por compra de cada cadena (el mínimo no suma cadenas distintas) y un tope mensual se aplica dentro de cada quote.
+ * Cada línea es el tamaño pedido, si está. Otro envase más barato por unidad queda en alternatives y no entra en el total.
+ * La cantidad no se convierte. Las promos se calculan por compra de cada cadena (el mínimo no suma cadenas distintas).
  */
 export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], on: Date = new Date()): OptimizeReport {
   const picks = items.map((item) => {
@@ -200,7 +260,7 @@ export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], o
       );
       if (chosen) byStore.set(store, chosen);
     }
-    return { item, byStore };
+    return { item, offers, byStore, across: pickProduct(item.query, offers) };
   });
   const storeIds = [...new Set(picks.flatMap((pick) => [...pick.byStore.keys()]))].sort();
   const plans: StorePlan[] = [];
@@ -210,7 +270,7 @@ export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], o
     for (const pick of picks) {
       const chosen = pick.byStore.get(store);
       if (!chosen) missing.push(pick.item.query);
-      else lines.push(toLine(pick.item.query, pick.item.quantity, chosen));
+      else lines.push(toLine(pick.item.query, pick.item.quantity, chosen, pick.offers));
     }
     if (!lines.length) continue;
     plans.push(buildPlan(`single:${store}`, "single_store", lines, missing, rules, on));
@@ -218,20 +278,24 @@ export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], o
   const splitLines: PickedLine[] = [];
   const splitMissing: string[] = [];
   for (const pick of picks) {
-    const options = [...pick.byStore.values()].sort(byCost);
-    if (!options.length) splitMissing.push(pick.item.query);
-    else splitLines.push(toLine(pick.item.query, pick.item.quantity, options[0]));
+    if (!pick.across) splitMissing.push(pick.item.query);
+    else splitLines.push(toLine(pick.item.query, pick.item.quantity, pick.across, pick.offers));
   }
   if (splitLines.length) plans.push(buildPlan("split", "split", splitLines, splitMissing, rules, on));
   const complete = plans.filter((plan) => plan.missing.length === 0);
   const pool = complete.length ? complete : plans;
+  const substitutions = (plan: StorePlan) => plan.lines.filter((line) => line.matchType === "same_product_different_size").length;
   const best = [...pool].sort(
-    (left, right) => left.missing.length - right.missing.length || left.bestNetTotal - right.bestNetTotal || left.id.localeCompare(right.id),
+    (left, right) =>
+      left.missing.length - right.missing.length ||
+      substitutions(left) - substitutions(right) ||
+      left.bestNetTotal - right.bestNetTotal ||
+      left.id.localeCompare(right.id),
   )[0];
   if (best) best.recommended = true;
   return {
     items: items.length,
     plans,
-    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si cada palabra de la búsqueda está en el nombre. crema también acepta cremoso (se saca -oso/-osa/-ado/-ada o una vocal final). Entre envases de la misma unidad gana el menor precio derivado (price / tamaño del nombre). La cantidad no se convierte: 1 unidad de 1 l no reemplaza media unidad de 500 ml. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente. Conviene revisar matchType antes de comprar.",
+    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si cada palabra de la búsqueda está en el nombre. crema también acepta cremoso (se saca -oso/-osa/-ado/-ada o una vocal final). Si el tamaño pedido está, se elige el más barato de ese tamaño. Otro envase más barato por unidad queda en alternatives, con savingPerUnit, y no entra en el total. Si ese tamaño no está, se elige la cantidad más cercana y matchType es same_product_different_size. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente.",
   };
 }
