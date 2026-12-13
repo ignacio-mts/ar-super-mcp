@@ -1,0 +1,35 @@
+{
+  "example": true,
+  "comment": "EJEMPLO. Estos números no son promociones vigentes de ningún banco, billetera ni cadena. El servidor no los carga solo. Sirven para ver la forma del JSON que acepta payment_promos.",
+  "promos": [
+    {
+      "id": "example-mp-qr-wednesday",
+      "example": true,
+      "chains": ["carrefour"],
+      "weekdays": [3],
+      "paymentMethod": "mercado_pago_qr",
+      "kind": "percent",
+      "amount": 20,
+      "minPurchase": 15000,
+      "cap": 5000,
+      "capPeriod": "purchase",
+      "application": "at_register",
+      "excludeNameIncludes": ["cerveza"],
+      "note": "EJEMPLO inventado. No es una promo de Carrefour ni de Mercado Pago."
+    },
+    {
+      "id": "example-modo-refund",
+      "example": true,
+      "chains": ["coto", "changomas"],
+      "weekdays": [1, 2, 3, 4, 5],
+      "paymentMethod": "modo",
+      "kind": "percent",
+      "amount": 15,
+      "minPurchase": 10000,
+      "cap": 8000,
+      "capPeriod": "month",
+      "application": "refund",
+      "note": "EJEMPLO inventado de reintegro con tope mensual. Quien llama tiene que pasar monthlyRemainder con lo que todavía queda del mes."
+    }
+  ]
+}
