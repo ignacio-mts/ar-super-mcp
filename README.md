@@ -104,11 +104,11 @@ El mismo JSON va en el archivo de configuración de Claude Desktop (`claude_desk
 
 ## Herramientas
 
-Cada cadena expone estas tools. `compare` solo tiene `compare_products` y `list_chains`.
+Cada cadena expone estas tools. `compare` tiene `compare_products`, `optimize_list` y `list_chains`.
 
 | Tool | Parámetros | Qué devuelve |
 | --- | --- | --- |
-| `search_products` | `query` (texto), `limit` (1–24, default 8), `postal_code`, `store_id` (sucursal Coto), `seller_id`, `sort` (`relevance`, `price_asc`, `price_desc`) | Lo que devolvió el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. `priceRange` es el mínimo y el máximo de esos precios de góndola. |
+| `search_products` | `query` (texto), `limit` (1–24, default 8), `postal_code`, `store_id` (sucursal Coto), `seller_id`, `sort` (`relevance`, `price_asc`, `price_desc`), `fallback_postal_codes`, `fallback_store_ids` | Lo que devolvió el sitio: nombre, precio, lista, promo, stock, marca, EAN, URL, imagen y sucursal. `priceRange` es el mínimo y el máximo de esos precios de góndola. `locationWarning` avisa si esa zona no tiene góndola. |
 | `get_product` | `id` (id de la tienda, SKU o EAN), `postal_code`, `store_id`, `seller_id` | Un producto, con los mismos campos. |
 | `list_locations` | `postal_code`, `store_id` | CP activo y, si la cadena lo publica, sellers o sucursales. |
 | `set_location` | `postal_code`, `store_id`, `seller_id` | Guarda el CP o la sucursal para lo que sigue. |
@@ -119,7 +119,8 @@ Cada cadena expone estas tools. `compare` solo tiene `compare_products` y `list_
 | `cart_clear` | — | Lo vacía. |
 | `checkout_prepare` | — | Resumen y `confirmation_token`. No compra. |
 | `checkout_confirm` | `confirmation_token`, `confirm: true` | Valida el token y devuelve el link. No cobra. |
-| `compare_products` | `query`, `limit_per_store` (1–10), `postal_code`, `store_id` | `chains` con el resultado crudo de cada cadena (o su error). `groups` junta el mismo EAN, carácter por carácter, y el `priceRange` del grupo es el mínimo y el máximo de góndola. |
+| `compare_products` | `query`, `limit_per_store` (1–10), `postal_code`, `store_id`, `fallback_postal_codes`, `fallback_store_ids`, `include_equivalents`, `payment_promos`, `on` | `chains` con el resultado crudo de cada cadena (o su error). `groups` junta el mismo EAN, carácter por carácter. `locationWarnings` avisa si el CP no tiene góndola. `equivalents` y `payment` solo aparecen si se piden, y no cambian `groups` ni el precio. |
+| `optimize_list` | `items` (`query`, `quantity`), los mismos de zona y `payment_promos` | Planes de una cadena y uno repartido, con totales. Es un cálculo de este servidor, no del sitio. |
 | `list_chains` | — | Cadenas conectadas y las que quedaron afuera. |
 
 Ejemplo abreviado de `search_products` con `query: "leche"`:
@@ -159,10 +160,12 @@ Ninguna es obligatoria. No hay usuario ni contraseña.
 | Variable | Default | Para qué |
 | --- | --- | --- |
 | `AR_SUPER_POSTAL_CODE` | `1425` | CP de CABA para el precio |
+| `AR_SUPER_DISABLE_COVERAGE_FALLBACK` | apagado | `1` no reintenta los CP de la tabla de cobertura |
 | `AR_SUPER_DATA_DIR` | `~/.ar-super-mcp` | Carritos y el CP elegido. Archivos en modo `0600` |
 | `AR_SUPER_MIN_INTERVAL_MS` | `350` | Pausa mínima entre pedidos al mismo sitio |
 | `AR_SUPER_CACHE_TTL_MS` | `180000` | Cache de búsquedas GET |
 | `COTO_STORE_ID` | `200` | Sucursal de precios de Coto |
+| `COTO_STORE_FALLBACK` | vacío | Sucursales Coto, separadas por coma, si la pedida no tiene precio. No se cambia sola. |
 | `COTO_CONSTRUCTOR_KEY` | la clave pública del sitio | Por si Coto rota la clave de Constructor.io |
 | `HOST` | `127.0.0.1` | Solo con `--http` |
 | `PORT` | ver abajo | Solo con `--http` |
@@ -208,17 +211,34 @@ El token de confirmación dura 30 minutos, se usa una vez y se invalida si cambi
 | `sizeFromName` (`source: "name"`) | El primer peso, volumen o largo del nombre, más un conteo si está escrito aparte. No está verificado y no multiplica el pack. |
 | `derivedUnitPrice` (`source: "derived"`) | `price / sizeFromName.amount`. No es un dato del sitio. |
 
-Comparar tamaños, descartar un outlier o decidir si un resultado no tiene que ver con la búsqueda es trabajo de quien llama.
+Comparar tamaños, descartar un outlier o decidir si un resultado no tiene que ver con la búsqueda es trabajo de quien llama. Si igual querés una cuenta aparte, está en [docs/CALLER.md](docs/CALLER.md): medios de pago, equivalentes y el plan de una lista. Ninguna cambia el precio de góndola.
+
+## Zona
+
+El CP se manda en `postal_code` o en `AR_SUPER_POSTAL_CODE`. Coto no usa el CP para el precio: usa `store_id`.
+
+ChangoMás no envía el almacén a 1722, 1723 ni 1724. Carrefour no lo envía a 1722, 1716, 1723, 1724 ni 1748. Se verificó el 2026-12-13 con la simulación pública de checkout (`cannotBeDelivered`) sobre un arroz que en 1714 sí se entrega. En 1722 la búsqueda de ChangoMás puede devolver otros rubros con precio, y la de Carrefour ítems con stock 0. Por eso la búsqueda reintenta 1718 (San Antonio de Padua) y, si tampoco hay góndola, 1714 (Ituzaingó). `coverage` dice qué CP se publicó. `locationWarning` lo explica. `fallback_postal_codes: []` no reintenta. `AR_SUPER_DISABLE_COVERAGE_FALLBACK=1` apaga la tabla. Jumbo, Disco, Vea y Día respondieron con precio de arroz en 1722 el mismo día: no están en la tabla.
+
+La sucursal física de Coto en Merlo es la 208 (Av. Juan Domingo Perón 24080, publicada en coto.com.ar/sucursales). El catálogo online de Constructor, el 2026-12-13, no traía una fila de precio para 208. El default 200 sí. Pedir `store_id: "208"` deja el precio en null y lo avisa. No se cambia a otra sucursal salvo `fallback_store_ids` o `COTO_STORE_FALLBACK`. En zona oeste, 129 Ciudadela, 131 José C. Paz, 215 Morón y 219 Moreno sí aparecen en ese catálogo. `list_locations` los lista.
+
+## Medios de pago, equivalentes y la lista
+
+El detalle está en [docs/CALLER.md](docs/CALLER.md). Corto:
+
+- `payment_promos` es una lista que manda quien llama. `examples/payment-promos.example.json` es un ejemplo inventado: no son promos vigentes y el servidor no las carga solo. `example: true` se repite en la respuesta.
+- `include_equivalents` agrega grupos por marca y palabras del nombre. `groups` sigue siendo el EAN exacto. `matchType` es `normalized_name` (0.9) o `same_product_different_size` (0.7).
+- `optimize_list` toma varios ítems y devuelve el total de una sola cadena y el de repartir. La cantidad no se convierte entre tamaños. El mínimo de una promo no suma cadenas.
 
 ## Limitaciones conocidas
 
 - El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false` y el número igual se publica.
 - Esas tres cadenas a veces rechazan el endpoint de regiones. Igual se pide la sesión con el CP, y eso mueve el precio.
 - En Jumbo, Disco y Vea `priceRange.listPrice` y `commertialOffer.ListPrice` están en centavos. El `listPrice` publicado es `PriceWithoutDiscount`, en pesos, cuando no queda debajo del precio. Si ese campo no viene, el `ListPrice` se divide por 100. Si el resultado queda debajo, se publica el precio de góndola: el sitio no muestra una lista menor.
-- Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null`. El default es `200`. El directorio de sucursales trae nombre y dirección, no ese código.
+- Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null` y `locationWarning` lo dice. El default es `200`. La sucursal física de Merlo es 208 y no está en el catálogo online de Constructor (revisado el 2026-12-13). El directorio viejo de sucursales trae nombre y dirección, no ese código. `list_locations` ahora también lista los códigos de precio conocidos.
 - Día responde en `diaonline.supermercadosdia.com.ar`.
 - ChangoMás online es Más Online (`masonline.com.ar`). `changomas.com.ar` no es el checkout.
 - Quedaron afuera Toledo, La Anónima, Cooperativa Obrera, Mercado Libre y Farmacity: no cubren CABA/AMBA con una API pública de supermercado, o no son supermercado.
+- Makro, Maxiconsumo y Diarco tampoco. El 2026-12-13: Makro es un WordPress de sucursales y el path VTEX responde 404. Maxiconsumo (Magento) en `/search/ajax/suggest/` devuelve títulos, no precios. Diarco en `wp-json/wc/store/products` devuelve precio 0 en USD. Hace falta login o HTML de una sucursal. No hay un adaptador fiel sin credenciales.
 - Hay cache, timeout y una pausa por sitio. Si una cadena responde 429 o 5xx, se reintenta una vez. Si sigue fallando, el error es estructurado (`site_failed`, con status y URL). No se devuelve una lista vacía.
 
 ## Tests
