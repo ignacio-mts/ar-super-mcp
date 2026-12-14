@@ -44,9 +44,10 @@ const UNIT_ALT = Object.keys({ ...MASS, ...VOLUME, ...LENGTH })
   .join("|");
 
 const MEASURE = new RegExp(String.raw`(\d+(?:[.,]\d+)?)\s*(${UNIT_ALT})\b`, "i");
-const COUNT_WORD = /(\d+)\s*(?:unidades|unidad|uni|un|u)\b/i;
+const COUNT_WORD = /(\d+)\s*(?:unidades|unidad|unid|uds|ud|uni|un|u)\b/i;
 const COUNT_LEADING = /(\d+)\s*[x×]\s*\d/i;
-const COUNT_TRAILING = /(?:^|\s)[x×]\s*(\d+)(?!\s*(?:kg|kgs|g|gr|grs|ml|cc|l|lt|lts|mts|m)\b)/i;
+// El número tiene que ser completo: "x 250 g" no puede leer 25 y dejar el 0 afuera.
+const COUNT_TRAILING = /(?:^|\s)[x×]\s*(\d+)(?!\d)(?!\s*(?:kg|kgs|g|gr|grs|ml|mls|cc|l|lt|lts|mts|m)\b)/i;
 
 function parseDecimal(raw: string): number {
   let text = raw.trim();
