@@ -132,6 +132,8 @@ export interface SearchResult {
   note?: string;
   /** El sitio respondió, pero esta zona no tiene góndola o el CP de respaldo cambió el origen del precio. */
   locationWarning?: string;
+  /** La búsqueda publicada salió de otra palabra (singular, plural o talco/polvo) porque la pedida no trajo ese nombre. */
+  searchNote?: string;
   /** De dónde salió el precio cuando no es el CP o la sucursal pedidos. */
   coverage?: CoverageNote;
   /** Mínimo y máximo de los `price` publicados en este resultado. null si no hay ninguno. */

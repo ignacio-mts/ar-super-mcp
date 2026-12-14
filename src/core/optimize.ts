@@ -1,8 +1,10 @@
 import { parseNameSize } from "./name-size.js";
 import { round2 } from "./money.js";
-import { foldText } from "./equivalents.js";
+import { nameConflicts, passesQueryTokens } from "./query-words.js";
 import { quotePurchases, type PaymentPlan, type PaymentPromoRule, type QuoteLine } from "./payment-quotes.js";
 import type { Product, SearchResult } from "./types.js";
+
+export { passesQueryTokens, queryContentTokens } from "./query-words.js";
 
 export type PlanMatchType = "query_tokens" | "same_product_different_size";
 
@@ -67,37 +69,6 @@ interface Candidate {
   confidence: number;
 }
 
-export function queryContentTokens(query: string): string[] {
-  return foldText(query)
-    .split(" ")
-    .filter((token) => /[a-z]/.test(token) && token.length >= 3);
-}
-
-/** "crema" y "cremoso" comparten tallo. No es un diccionario: saca -oso/-osa/-ado/-ada o una vocal final. */
-function stem(token: string): string {
-  if (token.length >= 6 && /(?:oso|osa|ado|ada)$/.test(token)) return token.slice(0, -3);
-  if (token.length >= 5 && /[aeiou]$/.test(token)) return token.slice(0, -1);
-  return token;
-}
-
-function tokenHits(need: string, have: Set<string>): boolean {
-  if (have.has(need)) return true;
-  const rooted = stem(need);
-  if (rooted === need || rooted.length < 4) return false;
-  for (const token of have) {
-    if (stem(token) === rooted) return true;
-  }
-  return false;
-}
-
-/** Cada palabra de la búsqueda (3 letras o más, sin el número) tiene que estar en el nombre. */
-export function passesQueryTokens(query: string, name: string): boolean {
-  const need = queryContentTokens(query);
-  if (!need.length) return false;
-  const have = new Set(foldText(name).split(" ").filter(Boolean));
-  return need.every((token) => tokenHits(token, have));
-}
-
 function byShelf(left: Offer, right: Offer): number {
   const priceDelta = (left.product.price ?? 0) - (right.product.price ?? 0);
   if (priceDelta !== 0) return priceDelta;
@@ -109,32 +80,67 @@ function unitPrice(product: Product): number | undefined {
   return value != null && Number.isFinite(value) ? value : undefined;
 }
 
+function byUnitThenShelf(left: Offer, right: Offer): number {
+  const sameUnit = left.product.derivedUnitPrice?.unit && left.product.derivedUnitPrice.unit === right.product.derivedUnitPrice?.unit;
+  const leftUnit = unitPrice(left.product);
+  const rightUnit = unitPrice(right.product);
+  if (sameUnit && leftUnit != null && rightUnit != null && leftUnit !== rightUnit) return leftUnit - rightUnit;
+  return byShelf(left, right);
+}
+
+function priced(entry: Offer): boolean {
+  return entry.product.available && entry.product.price != null && entry.product.price > 0;
+}
+
+function eligible(query: string, products: Offer[], relaxed: boolean): Offer[] {
+  return products.filter(
+    (entry) => priced(entry) && passesQueryTokens(query, entry.product.name, relaxed) && !nameConflicts(query, entry.product.name),
+  );
+}
+
+function exactSize(offers: Offer[], wanted: { amount: number; unit: string }): Offer[] {
+  return offers.filter(
+    (entry) => entry.product.sizeFromName?.unit === wanted.unit && sameAmount(wanted.amount, entry.product.sizeFromName?.amount ?? Number.NaN),
+  );
+}
+
+function closestSize(offers: Offer[], wanted: { amount: number; unit: string }): Offer[] {
+  const sameUnit = offers.filter(
+    (entry) => entry.product.sizeFromName?.unit === wanted.unit && (entry.product.sizeFromName?.amount ?? 0) > 0 && unitPrice(entry.product) != null,
+  );
+  if (!sameUnit.length) return [];
+  const nearest = Math.min(...sameUnit.map((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount)));
+  return sameUnit.filter((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount) <= nearest + 1e-9);
+}
+
 /**
  * Elige el envase del tamaño pedido (el más barato de góndola).
  * Si ese tamaño no está, elige la cantidad más cercana de la misma unidad, también por góndola.
  * No gana un envase más grande solo porque salga menos por litro o por kilo.
  */
 export function pickProduct(query: string, products: Offer[]): Candidate | null {
-  const matches = products.filter(
-    (entry) => entry.product.available && entry.product.price != null && entry.product.price > 0 && passesQueryTokens(query, entry.product.name),
-  );
-  if (!matches.length) return null;
+  const strict = eligible(query, products, false);
+  const relaxed = eligible(query, products, true);
   const wanted = parseNameSize(query);
-  const sameUnit = wanted
-    ? matches.filter((entry) => entry.product.sizeFromName?.unit === wanted.unit && entry.product.sizeFromName.amount > 0 && unitPrice(entry.product) != null)
-    : [];
-  const exact = wanted ? sameUnit.filter((entry) => sameAmount(wanted.amount, entry.product.sizeFromName?.amount ?? Number.NaN)) : [];
-  let pool = matches;
+  let pool: Offer[] = [];
   let differs = false;
-  if (exact.length) {
-    pool = exact;
-  } else if (wanted && sameUnit.length) {
-    const nearest = Math.min(...sameUnit.map((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount)));
-    pool = sameUnit.filter((entry) => Math.abs((entry.product.sizeFromName?.amount ?? 0) - wanted.amount) <= nearest + 1e-9);
-    differs = true;
-  }
-  const chosen = [...pool].sort(byShelf)[0];
-  const sized = Boolean(wanted && (exact.length || sameUnit.length));
+  if (wanted) {
+    const exact = exactSize(strict, wanted);
+    const exactLoose = exactSize(relaxed, wanted);
+    if (exact.length) pool = exact;
+    else if (exactLoose.length) pool = exactLoose;
+    else {
+      const near = closestSize(strict, wanted);
+      const nearLoose = closestSize(relaxed, wanted);
+      if (near.length) pool = near;
+      else if (nearLoose.length) pool = nearLoose;
+      differs = pool.length > 0;
+    }
+  } else if (strict.length) pool = strict;
+  else pool = relaxed;
+  if (!pool.length) return null;
+  const chosen = [...pool].sort(wanted ? byShelf : byUnitThenShelf)[0];
+  const sized = Boolean(wanted && chosen.product.sizeFromName?.unit === wanted.unit);
   return {
     product: chosen.product,
     store: chosen.store,
@@ -154,7 +160,8 @@ function listAlternatives(chosen: Candidate, offers: Offer[], query: string, qua
     const perUnit = unitPrice(offer.product);
     if (!size || size.unit !== wanted.unit || perUnit == null) continue;
     if (!(offer.product.available && offer.product.price != null && offer.product.price > 0)) continue;
-    if (!passesQueryTokens(query, offer.product.name)) continue;
+    const relaxed = !passesQueryTokens(query, chosen.product.name);
+    if (!passesQueryTokens(query, offer.product.name, relaxed) || nameConflicts(query, offer.product.name)) continue;
     if (sameAmount(size.amount, chosenSize.amount)) continue;
     if (perUnit >= chosenUnit) continue;
     const key = `${offer.store}:${size.amount}`;
@@ -296,6 +303,6 @@ export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], o
   return {
     items: items.length,
     plans,
-    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si cada palabra de la búsqueda está en el nombre. crema también acepta cremoso (se saca -oso/-osa/-ado/-ada o una vocal final). Si el tamaño pedido está, se elige el más barato de ese tamaño. Otro envase más barato por unidad queda en alternatives, con savingPerUnit, y no entra en el total. Si ese tamaño no está, se elige la cantidad más cercana y matchType es same_product_different_size. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente.",
+    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si las palabras de la búsqueda están en el nombre. El singular y el plural se tratan igual, talco también es polvo, y bebe o concentrado no se exigen si el resto coincide. Un huevo de chocolate, una toallita de limpieza o un acondicionador no entran. Si el tamaño pedido está, se elige el más barato de ese tamaño. Si no se pidió tamaño, entre envases de la misma unidad gana el menor precio derivado. Otro envase más barato por unidad queda en alternatives y no entra en el total. Si ese tamaño no está, se elige la cantidad más cercana. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente.",
   };
 }

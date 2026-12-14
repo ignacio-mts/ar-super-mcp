@@ -227,14 +227,14 @@ El detalle está en [docs/CALLER.md](docs/CALLER.md). Corto:
 
 - `payment_promos` es una lista que manda quien llama. `examples/payment-promos.example.json` es un ejemplo inventado: no son promos vigentes y el servidor no las carga solo. `example: true` se repite en la respuesta.
 - `include_equivalents` agrega grupos por marca y palabras del nombre. `groups` sigue siendo el EAN exacto. `matchType` es `normalized_name` (0.9) o `same_product_different_size` (0.7).
-- `optimize_list` toma varios ítems y devuelve el total de una sola cadena y el de repartir. Si el ítem trae un tamaño, la línea es ese tamaño. Un envase más barato por unidad queda en `alternatives` (`savingPerUnit`) y no entra en el total. La cantidad no se convierte. El mínimo de una promo no suma cadenas.
+- `optimize_list` toma varios ítems y devuelve el total de una sola cadena y el de repartir. Si el ítem trae un tamaño, la línea es ese tamaño. Singular y plural cuentan igual; `talco` también es `polvo`. Un envase más barato por unidad queda en `alternatives` (`savingPerUnit`) y no entra en el total. La cantidad no se convierte. El mínimo de una promo no suma cadenas. Si la palabra no está en ningún nombre, `searchNote` dice que se publicó otra búsqueda.
 
 ## Limitaciones conocidas
 
 - El stock `99999` de Jumbo, Disco y Vea es un tope del seller, no la góndola de una sucursal. `stockReliable` viene en `false` y el número igual se publica.
 - Esas tres cadenas a veces rechazan el endpoint de regiones. Igual se pide la sesión con el CP, y eso mueve el precio.
 - En Jumbo, Disco y Vea `priceRange.listPrice` y `commertialOffer.ListPrice` están en centavos. El `listPrice` publicado es `PriceWithoutDiscount`, en pesos, cuando no queda debajo del precio. Si ese campo no viene, el `ListPrice` se divide por 100. Si el resultado queda debajo, se publica el precio de góndola: el sitio no muestra una lista menor.
-- Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null` y `locationWarning` lo dice. El default es `200`. La sucursal física de Merlo es 208 y no está en el catálogo online de Constructor (revisado el 2026-12-13). El directorio viejo de sucursales trae nombre y dirección, no ese código. `list_locations` ahora también lista los códigos de precio conocidos.
+- Coto publica el `listPrice` de la sucursal pedida. Si esa sucursal no está en el payload, el precio queda `null` y `locationWarning` lo dice. Si el precio está pero la sucursal no figura en `store_availability`, `available` es `false` y `stock` es 0: el número puede ser viejo y no entra en `optimize_list`. El default es `200`. La sucursal física de Merlo es 208 y no está en el catálogo online de Constructor (revisado el 2026-12-13). El directorio viejo de sucursales trae nombre y dirección, no ese código. `list_locations` ahora también lista los códigos de precio conocidos.
 - Día responde en `diaonline.supermercadosdia.com.ar`.
 - ChangoMás online es Más Online (`masonline.com.ar`). `changomas.com.ar` no es el checkout.
 - Quedaron afuera Toledo, La Anónima, Cooperativa Obrera, Mercado Libre y Farmacity: no cubren CABA/AMBA con una API pública de supermercado, o no son supermercado.

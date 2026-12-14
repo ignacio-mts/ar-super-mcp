@@ -7,6 +7,7 @@ import {
   usableShelf,
 } from "../core/coverage.js";
 import { StoreRequestError, httpClient } from "../core/http.js";
+import { withQueryWordFallback } from "../core/query-words.js";
 import { fromCents, normalizePostal, parseMoney, priceSpan, publishPrice, round2 } from "../core/money.js";
 import { nameSizeFields } from "../core/name-size.js";
 import { promosFromVtexProduct } from "../core/promos.js";
@@ -311,6 +312,11 @@ export class VtexStore implements StoreAdapter {
   }
 
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
+    const found = await this.searchCovered(query, ctx);
+    return withQueryWordFallback(query, found, (next) => this.searchCovered(next, ctx));
+  }
+
+  private async searchCovered(query: string, ctx: StoreContext): Promise<SearchResult> {
     const requested = normalizePostal(ctx.postalCode);
     const primary = await this.searchPostal(query, ctx, requested);
     const gaps = loadCoverageFile().gaps;

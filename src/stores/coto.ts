@@ -12,6 +12,7 @@ import {
 import { httpClient } from "../core/http.js";
 import { normalizePostal, priceSpan, publishPrice, round2 } from "../core/money.js";
 import { nameSizeFields } from "../core/name-size.js";
+import { withQueryWordFallback } from "../core/query-words.js";
 import { promosFromCoto } from "../core/promos.js";
 import type { LocationOption, PriceSource, Product, SearchResult, SiteRaw, StoreAdapter, StoreContext } from "../core/types.js";
 
@@ -162,6 +163,11 @@ export class CotoStore implements StoreAdapter {
     "El catálogo sale de la búsqueda pública de Constructor.io que usa el sitio. El precio es el listPrice de la sucursal pedida: si esa sucursal no está en el payload, el precio queda null. La sucursal física de Merlo es 208 y el 2026-12-13 no estaba en ese catálogo; el default online es 200. El carrito de Coto pide login: este servidor arma un carrito local y devuelve el link de cada producto.";
 
   async search(query: string, ctx: StoreContext): Promise<SearchResult> {
+    const found = await this.searchOnce(query, ctx);
+    return withQueryWordFallback(query, found, (next) => this.searchOnce(next, ctx));
+  }
+
+  private async searchOnce(query: string, ctx: StoreContext): Promise<SearchResult> {
     const requested = padStore(ctx.storeId);
     const limit = clamp(ctx.limit);
     const page = new URL(`https://ac.cnstrc.com/search/${encodeURIComponent(query)}`);

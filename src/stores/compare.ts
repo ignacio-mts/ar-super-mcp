@@ -58,6 +58,7 @@ export async function compareSearch(
   chains: ChainOutcome[];
   groups: CompareGroup[];
   locationWarnings: Array<{ store: string; warning: string; postalCode?: string; coverage?: SearchResult["coverage"] }>;
+  searchNotes: Array<{ store: string; note: string }>;
   note: string;
 }> {
   const postalCode = normalizePostal(ctx.postalCode);
@@ -98,6 +99,7 @@ export async function compareSearch(
           ]
         : [],
     ),
-    note: "Cada cadena devuelve lo que respondió el sitio. Los grupos juntan el mismo EAN, carácter por carácter. Si un precio es comparable, si es un outlier o si el tamaño cierra, lo decide quien llama. locationWarnings avisa cuando el CP no tiene góndola o los precios salieron de otro CP.",
+    searchNotes: results.flatMap((result) => (result.searchNote ? [{ store: result.store, note: result.searchNote }] : [])),
+    note: "Cada cadena devuelve lo que respondió el sitio. Los grupos juntan el mismo EAN, carácter por carácter. Si un precio es comparable, si es un outlier o si el tamaño cierra, lo decide quien llama. locationWarnings avisa cuando el CP no tiene góndola o los precios salieron de otro CP. searchNotes avisa cuando la palabra pedida no estaba en ningún nombre y se publicó otra búsqueda (singular, plural o talco/polvo).",
   };
 }

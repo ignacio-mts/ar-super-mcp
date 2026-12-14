@@ -234,4 +234,132 @@ describe("plan de la lista", () => {
     assert.equal(line?.alternatives?.[0]?.product.name.includes("3 l"), true);
     assert.ok((line?.alternatives?.[0]?.savingPerUnit ?? 0) > 0);
   });
+
+  it("huevos acepta huevo y no elige el de chocolate", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "huevos",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({ store: "coto", name: "Huevos De Color Maple X 30u.", price: 11990, sizeFromName: size(30, "un") }),
+              product({ store: "coto", name: "Huevo blanco grande maple CYCLAMEN 30u", price: 5490, sizeFromName: size(30, "un") }),
+              product({ store: "coto", name: "Huevo Blanco Grande 6u", price: 2190, sizeFromName: size(6, "un") }),
+              product({ store: "coto", name: "Huevo Kinder Chocolate Sorpresa 2u 20 G", price: 1000, sizeFromName: size(0.02, "kg") }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    assert.equal(report.plans[0]?.lines[0]?.product.name.includes("CYCLAMEN"), true);
+    assert.equal(report.plans[0]?.lines[0]?.product.price, 5490);
+  });
+
+  it("el 500 ml de Skip entra aunque no diga concentrado", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "jabon liquido skip concentrado 500 ml",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({
+                store: "coto",
+                name: "Jabón Líquido Concentrado SKIP Para Ciclo Corto Cuidado Activo Doypack 800 Ml",
+                price: 11286.99,
+                sizeFromName: size(0.8, "l"),
+              }),
+              product({
+                store: "coto",
+                name: "Jabón Líquido Para Diluir SKIP 500ml",
+                price: 14253.99,
+                sizeFromName: size(0.5, "l"),
+              }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    const line = report.plans[0]?.lines[0];
+    assert.equal(line?.product.name.includes("500ml"), true);
+    assert.equal(line?.matchType, "query_tokens");
+    assert.equal(line?.alternatives?.[0]?.product.name.includes("800"), true);
+  });
+
+  it("talco acepta polvo y bebe no exige la palabra ni una toallita de limpieza", () => {
+    const talco = optimizeBasket(
+      [
+        {
+          query: "talco para pies Efficient",
+          quantity: 1,
+          results: [
+            result("carrefour", [
+              product({
+                store: "carrefour",
+                name: "Desodorante para pies Rexona Efficient Original en Polvo 200 grs",
+                price: 6700,
+                sizeFromName: size(0.2, "kg"),
+              }),
+            ]),
+            result("vea", [
+              product({
+                store: "vea",
+                name: "Talco para pies Efficient 200 g",
+                price: 6890,
+                sizeFromName: size(0.2, "kg"),
+              }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    const split = talco.plans.find((plan) => plan.id === "split");
+    assert.equal(split?.lines[0]?.store, "carrefour");
+    assert.equal(split?.lines[0]?.product.price, 6700);
+
+    const wipes = optimizeBasket(
+      [
+        {
+          query: "toallitas humedas bebe",
+          quantity: 1,
+          results: [
+            result("jumbo", [
+              product({ store: "jumbo", name: "Toallitas Humedas Sin Perfume X 48 Un Toddler", price: 2500, sizeFromName: size(48, "un") }),
+              product({ store: "jumbo", name: "Toallitas Desinfectantes Ayudín", price: 1800, sizeFromName: size(20, "un") }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    assert.equal(wipes.plans[0]?.lines[0]?.product.name.includes("Toddler"), true);
+  });
+
+  it("un shampoo no elige el acondicionador", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "shampoo plusbelle 1 l",
+          quantity: 1,
+          results: [
+            result("disco", [
+              product({ store: "disco", name: "Acondicionador Plusbelle Hidratacion 1 l", price: 2000, sizeFromName: size(1, "l") }),
+              product({ store: "disco", name: "Shampoo Plusbelle Hidratacion 1 l", price: 3500, sizeFromName: size(1, "l") }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-16T15:00:00.000Z"),
+    );
+    assert.equal(report.plans[0]?.lines[0]?.product.name.startsWith("Shampoo"), true);
+  });
 });

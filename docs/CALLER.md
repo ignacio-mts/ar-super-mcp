@@ -48,9 +48,13 @@ Entra una oferta si el sitio mandó `brand` y el nombre tiene un tamaño (`sizeF
 
 `optimize_list` busca cada ítem y devuelve un plan por cadena y uno repartido.
 
-Una línea entra si cada palabra de la búsqueda de 3 letras o más está en el nombre. "arroz largo fino" no elige un lavarropas. `crema` también acepta `cremoso`: se compara el tallo después de sacar `-oso`/`-osa`/`-ado`/`-ada` o una vocal final. No es un diccionario de productos.
+Una línea entra si las palabras de la búsqueda de 3 letras o más están en el nombre. "arroz largo fino" no elige un lavarropas. El singular y el plural comparten tallo (`huevos` y `huevo`). `crema` también acepta `cremoso`. `talco` acepta `polvo` y `shampoo` acepta `champú`. `bebe` y `concentrado` no se exigen si el resto coincide: si no, un Skip de 500 ml sin la palabra concentrado, o una toallita que no dice bebé, queda afuera. No es un diccionario de productos.
 
-Si el nombre de la búsqueda trae un tamaño, la línea es el más barato de góndola de ese tamaño. Otro envase de la misma unidad que salga menos por kilo o por litro no reemplaza esa línea: queda en `alternatives`, con `savingPerUnit` (pesos de menos por unidad, calculado con `derivedUnitPrice`) y el `shelfTotal` de comprarlo en la cantidad pedida. Esas alternativas no se suman al plan. Si el tamaño pedido no está, se elige la cantidad más cercana de la misma unidad, `matchType` es `same_product_different_size` y `confidence` es 0.7. Si coincide, `query_tokens` y 0.9. Si no había tamaño comparable, `query_tokens` y 0.6.
+Hay tres rechazos por nombre, también de esta cuenta y no del sitio: un huevo de chocolate, Kinder, Pascua o Ferrero no es un maple de huevos; una toallita desinfectante no es una toallita de bebé; un acondicionador no es un shampoo. Si la búsqueda pide esa palabra, no se rechaza.
+
+Si el nombre de la búsqueda trae un tamaño, la línea es el más barato de góndola de ese tamaño, aunque le falte `concentrado` o `bebe`. Otro envase de la misma unidad que salga menos por kilo o por litro no reemplaza esa línea: queda en `alternatives`, con `savingPerUnit` (pesos de menos por unidad, calculado con `derivedUnitPrice`) y el `shelfTotal` de comprarlo en la cantidad pedida. Esas alternativas no se suman al plan. Si el tamaño pedido no está, se elige la cantidad más cercana de la misma unidad, `matchType` es `same_product_different_size` y `confidence` es 0.7. Si coincide, `query_tokens` y 0.9. Si no se pidió tamaño y los envases comparten unidad, gana el menor precio derivado (un maple de 30 puede ganar a uno de 6). Si no había tamaño comparable, `query_tokens` y 0.6.
+
+Si ningún nombre trae las palabras, la búsqueda de la cadena reintenta el singular, el plural o `talco`/`polvo`, y lo dice en `searchNote`. El precio publicado sigue siendo el del sitio.
 
 `recommended` prefiere un plan completo que mantiene los tamaños pedidos. Uno que cambia de envase queda en la lista, pero no se recomienda mientras haya otro completo sin ese cambio.
 

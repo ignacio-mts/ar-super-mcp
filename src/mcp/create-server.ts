@@ -549,7 +549,7 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
     {
       title: "Plan de una lista",
       description:
-        "Busca cada ítem en las siete cadenas y arma planes: una sola cadena, o repartido. Una línea entra si cada palabra de la búsqueda está en el nombre. Si la búsqueda trae un tamaño, elige el más barato de ese tamaño. Otro envase más barato por unidad queda en alternatives (savingPerUnit) y no entra en el total. Si ese tamaño no está, elige el más cercano y lo marca same_product_different_size. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. payment_promos aplica mínimos y topes por compra de cada cadena. No paga ni arma el carrito. Revisá matchType: no es un dato del sitio.",
+        "Busca cada ítem en las siete cadenas y arma planes: una sola cadena, o repartido. Singular y plural cuentan igual. talco también es polvo. bebe y concentrado no se exigen si el resto del nombre coincide. No elige un huevo de chocolate, una toallita de limpieza ni un acondicionador. Si la palabra no aparece en ningún nombre, la búsqueda reintenta el singular, el plural o el sinónimo y lo avisa en searchNote. Si la búsqueda trae un tamaño, elige el más barato de ese tamaño. Si no trae tamaño, entre la misma unidad elige el menor precio derivado. Otro envase más barato por unidad queda en alternatives y no entra en el total. La cantidad no se convierte. No paga ni arma el carrito. Revisá matchType: no es un dato del sitio.",
       inputSchema: {
         items: z
           .array(
@@ -590,7 +590,10 @@ export function createCompareServer(stores: StoreAdapter[]): McpServer {
           });
         }
         const plan = optimizeBasket(items, rules, on);
-        return ok({ ...plan, locationWarnings, postalCode: normalizePostal(args.postal_code) } as unknown as Record<string, unknown>);
+        const searchNotes = items.flatMap((item) =>
+          item.results.flatMap((result) => (result.searchNote ? [{ query: item.query, store: result.store, note: result.searchNote }] : [])),
+        );
+        return ok({ ...plan, locationWarnings, searchNotes, postalCode: normalizePostal(args.postal_code) } as unknown as Record<string, unknown>);
       } catch (error) {
         return fail(error, undefined, "invalid_request");
       }
