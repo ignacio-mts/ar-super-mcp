@@ -336,6 +336,25 @@ describe("mapeo fiel", () => {
     assert.equal(product?.available, false);
     assert.equal(product?.stock, 0);
   });
+
+  it("si la sucursal no está en store_availability, publica el precio y marca sin stock", () => {
+    const product = mapCotoHit(
+      {
+        value: "Desodorante Para Pies Rexona Efficient Original En Talco 200 G",
+        data: {
+          id: "prod2",
+          price: [{ store: "200", listPrice: 263.99 }],
+          product_list_price: 263.99,
+          store_availability: ["092"],
+        },
+      },
+      "200",
+    );
+    assert.equal(product?.price, 263.99);
+    assert.equal(product?.available, false);
+    assert.equal(product?.stock, 0);
+    assert.equal(product?.stockReliable, true);
+  });
 });
 
 describe("compare por EAN exacto", () => {
@@ -417,5 +436,47 @@ describe("errores del sitio", () => {
     assert.match(searchUrl || "", /count=3/);
     assert.match(searchUrl || "", /query=leche/);
     assert.equal(urls.filter((url) => url.includes("catalog_system") || url.includes("ac.cnstrc.com")).length, 0);
+  });
+
+  it("si huevos no trae esa palabra, publica la búsqueda en singular", async () => {
+    const queries: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/sessions")) {
+        return new Response(JSON.stringify({ segmentToken: "" }), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      const query = new URL(url).searchParams.get("query");
+      queries.push(query || "");
+      const name = query === "huevo" ? "Huevos Blancos 30u" : "Leche Descremada Check 1 l";
+      return new Response(
+        JSON.stringify({
+          products: [
+            {
+              productId: "1",
+              productName: name,
+              items: [
+                {
+                  itemId: "2",
+                  sellers: [{ sellerId: "1", commertialOffer: { Price: 1000, ListPrice: 1000, AvailableQuantity: 2, IsAvailable: true } }],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    const client = new PoliteClient({ fetchImpl, minIntervalMs: 0, cacheTtlMs: 0, timeoutMs: 1000 });
+    clearVtexSegmentCache();
+    const store = createVtexStore({
+      id: "changomas",
+      name: "ChangoMás",
+      baseUrl: "https://www.masonline.com.ar",
+      limitations: "",
+    });
+    const result = await withHttpClient(client, () => store.search("huevos", { postalCode: "1714", limit: 3 }));
+    assert.deepEqual(queries, ["huevos", "huevo"]);
+    assert.equal(result.products[0]?.name, "Huevos Blancos 30u");
+    assert.match(result.searchNote || "", /huevo/);
   });
 });

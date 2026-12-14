@@ -25,6 +25,10 @@ Si un arreglo necesita juzgar qué es el producto o si es comparable, no va en e
 
 Normalizar la unidad o la escala de un solo campo, para que coincida con lo que el sitio muestra, está permitido. Inferir entre campos o entre cadenas, no.
 
+## Cuentas del que llama
+
+`payment`, `equivalents` y `optimize_list` no son datos del sitio. No cambian `price` ni los grupos por EAN. Están en [CALLER.md](CALLER.md). Un cambio que meta ese juicio adentro de `price` o de `groups` no entra.
+
 ## Historia
 
 Las rondas 4 a 17 sumaron heurísticas de tamaño, outlier y relevancia. El 2026-12-12 el dueño decidió volver a un adaptador fino.

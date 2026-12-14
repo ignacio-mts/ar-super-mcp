@@ -48,5 +48,15 @@ describe("tamaño del nombre", () => {
     assert.equal(can?.amount, 0.473);
     assert.equal(can?.unit, "l");
     assert.equal(can?.count, undefined);
+    assert.equal(parseNameSize("Café molido clásico La Virginia bolsa x 250 g.")?.count, undefined);
+    assert.equal(parseNameSize("Café molido clásico La Virginia bolsa x 250 g.")?.amount, 0.25);
+    assert.equal(parseNameSize("Shampoo Esencia Hidratacion Profunda X 700 Ml Plusbelle")?.count, undefined);
+    assert.equal(parseNameSize("Shampoo Esencia Hidratacion Profunda X 700 Ml Plusbelle")?.amount, 0.7);
+  });
+
+  it("lee Ud. como conteo y no como peso", () => {
+    assert.deepEqual(parseNameSize("Huevo Blanco Grande 6 Ud."), { amount: 6, unit: "un", source: "name" });
+    assert.deepEqual(parseNameSize("Huevo Blanco Grande 12 Ud."), { amount: 12, unit: "un", source: "name" });
+    assert.deepEqual(parseNameSize("Huevos Blancos 30u"), { amount: 30, unit: "un", source: "name" });
   });
 });
